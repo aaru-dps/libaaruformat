@@ -516,6 +516,51 @@ AARU_LOCAL int32_t AARU_CALL aaruf_get_xml_mediatype(const int32_t type)
 }
 
 /**
+ * @brief Gets the size of the biggest sector in the image from its header.
+ *
+ * With AARU_FEATURE_INCOMPAT_SECTOR_SIZE_SHIFT the header field holds a shift, and the size returned is the power of
+ * two the biggest sector fits in, not its exact size.
+ *
+ * @param header The image header.
+ * @return Size in bytes, or 0 if the header does not know it.
+ */
+uint32_t header_biggest_sector_size(const AaruHeaderV2 *header)
+{
+    if(!(header->featureIncompatible & AARU_FEATURE_INCOMPAT_SECTOR_SIZE_SHIFT)) return header->biggestSectorSize;
+
+    // A shift that does not fit is damage: let the reader find the size from the data blocks instead
+    if(header->biggestSectorSize > 31) return 0;
+
+    return 1U << header->biggestSectorSize;
+}
+
+/**
+ * @brief Stores the size of the biggest sector in the image in its header.
+ *
+ * Sizes that fit in the 16-bit header field are stored as they are. Bigger ones are stored as the shift of the
+ * smallest power of two they fit in, marked with AARU_FEATURE_INCOMPAT_SECTOR_SIZE_SHIFT.
+ *
+ * @param header The image header.
+ * @param size Size in bytes of the biggest sector.
+ */
+void set_header_biggest_sector_size(AaruHeaderV2 *header, const uint32_t size)
+{
+    if(size <= UINT16_MAX)
+    {
+        header->biggestSectorSize = (uint16_t)size;
+        header->featureIncompatible &= ~(uint64_t)AARU_FEATURE_INCOMPAT_SECTOR_SIZE_SHIFT;
+
+        return;
+    }
+
+    uint16_t shift = 16;
+    while(shift < 31 && 1U << shift < size) shift++;
+
+    header->biggestSectorSize = shift;
+    header->featureIncompatible |= AARU_FEATURE_INCOMPAT_SECTOR_SIZE_SHIFT;
+}
+
+/**
  * @brief Comparison function for sorting DumpExtent arrays by start sector.
  *
  * This function is used by qsort() to order dump extents in ascending order based on their

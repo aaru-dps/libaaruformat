@@ -119,6 +119,8 @@ void                  free_twin_sectors(aaruformat_context *ctx);
 int32_t      aaruf_close_current_block(aaruformat_context *ctx);
 int32_t      aaruf_finalize_write(aaruformat_context *ctx);
 int          compare_extents(const void *a, const void *b);
+uint32_t     header_biggest_sector_size(const AaruHeaderV2 *header);
+void         set_header_biggest_sector_size(AaruHeaderV2 *header, uint32_t size);
 void         generate_random_bytes(uint8_t *buffer, size_t length);
 
 #endif  // LIBAARUFORMAT_INTERNAL_H

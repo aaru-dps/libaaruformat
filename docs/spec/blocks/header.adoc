@@ -24,8 +24,7 @@ typedef struct AaruHeaderV2
     int64_t  lastWrittenTime;  ///< Last modification FILETIME (100 ns since 1601-01-01 UTC).
     uint8_t  guid[GUID_SIZE];  ///< 128-bit image GUID (binary, not text); stable across children.
     uint8_t  blockAlignmentShift;  ///< log2 block alignment (block size alignment = 2^blockAlignmentShift bytes).
-    uint8_t  dataShift;            ///< log2 sectors/items per block-index increment in DDT entries (2^dataShift).
-    uint8_t  tableShift;           ///< log2 sectors spanned by each primary DDT entry (0 = single-level).
+    uint16_t biggestSectorSize;    ///< Size of biggest sector in the image, or its shift (see featureIncompatible).
     uint64_t featureCompatible;    ///< Feature bits: unimplemented bits are ignorable (still R/W safe).
     uint64_t featureCompatibleRo;  ///< Feature bits: unimplemented -> degrade to read-only access.
     uint64_t featureIncompatible;  ///< Feature bits: any unimplemented -> abort (cannot open safely).
@@ -54,11 +53,12 @@ A bump indicates potential breaking changes.
 
 Length is defined by `GUID_SIZE`.
 | blockAlignmentShift | uint8_t | Determines block alignment boundaries using the formula 1 << blockAlignmentShift.
-| dataShift | uint8_t | Determines the maximum number of data items in a block using the formula 1 << dataShift.
-| tableShift | uint8_t | Shift used to calculate the number of sectors in a deduplication table entry, using the formula 1 << tableShift.
+| biggestSectorSize | uint16_t | Size in bytes of the biggest sector in the image. 0 if unknown, in which case readers get it from the data block headers.
+
+When `AARU_FEATURE_INCOMPAT_SECTOR_SIZE_SHIFT` is set in featureIncompatible, it holds instead a shift, and the biggest sector is up to 1 << biggestSectorSize bytes. Writers use it only for sizes that do not fit in 16 bits, rounding them up to the next power of two.
 | featureCompatible | uint64_t | Bitmask of features that, even if not implemented, still allow reading and writing the image.
 
 | featureCompatibleRo | uint64_t | Bitmask of features that allow read-only processing of the image if unsupported. Bit 0: erasure coding (`AARU_FEATURE_ROCOMPAT_ERASURE`). Bit 1: twin sector table (`AARU_FEATURE_ROCOMPAT_TWIN_SECTORS`).
 
-| featureIncompatible | uint64_t | Bitmask of features that must be supported to read or write the image at all.
+| featureIncompatible | uint64_t | Bitmask of features that must be supported to read or write the image at all. Bit 0: Zstandard compressed blocks (`AARU_FEATURE_INCOMPAT_ZSTD`). Bit 1: biggestSectorSize holds a shift (`AARU_FEATURE_INCOMPAT_SECTOR_SIZE_SHIFT`).
 |===

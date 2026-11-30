@@ -562,7 +562,7 @@ AARU_EXPORT void *AARU_CALL aaruf_open(const char *filepath, const bool resume_m
         switch(entry->blockType)
         {
             case DataBlock:
-                if(entry->dataType == kDataTypeUserData && ctx->header.biggestSectorSize > 0) break;
+                if(entry->dataType == kDataTypeUserData && header_biggest_sector_size(&ctx->header) > 0) break;
 
                 error_no = process_data_block(ctx, entry);
 
@@ -702,10 +702,10 @@ AARU_EXPORT void *AARU_CALL aaruf_open(const char *filepath, const bool resume_m
         /* image_info.Sectors stays 0; biggestSectorSize stays 0; sector APIs will reject. */
     }
 
-    if(ctx->header.biggestSectorSize != 0)
+    if(header_biggest_sector_size(&ctx->header) != 0)
     {
-        TRACE("Setting sector size to %u bytes", ctx->header.biggestSectorSize);
-        ctx->image_info.SectorSize = ctx->header.biggestSectorSize;
+        TRACE("Setting sector size to %u bytes", header_biggest_sector_size(&ctx->header));
+        ctx->image_info.SectorSize = header_biggest_sector_size(&ctx->header);
     }
 
     ctx->image_info.CreationTime         = ctx->header.creationTime;

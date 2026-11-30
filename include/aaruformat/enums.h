@@ -310,7 +310,9 @@ typedef enum
  */
 typedef enum
 {
-    AARU_FEATURE_INCOMPAT_ZSTD = 0x1,  ///< Image contains Zstandard-compressed blocks.
+    AARU_FEATURE_INCOMPAT_ZSTD              = 0x1,  ///< Image contains Zstandard-compressed blocks.
+    AARU_FEATURE_INCOMPAT_SECTOR_SIZE_SHIFT = 0x2,  ///< AaruHeaderV2::biggestSectorSize holds n, the biggest sector
+                                                    ///< in the image is up to (1 << n) bytes.
 } FeaturesIncompatible;
 
 /**

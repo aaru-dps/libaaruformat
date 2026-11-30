@@ -104,8 +104,13 @@
 #define CD_XFIX_MASK 0xFF000000U
 
 /** Bitmask of all featureIncompatible bits understood by this library version.
- *  Bit 0 = AARU_FEATURE_INCOMPAT_ZSTD (Zstandard compression). */
-#define AARUF_KNOWN_INCOMPAT_FEATURES   0x1ULL
+ *  Bit 0 = AARU_FEATURE_INCOMPAT_ZSTD (Zstandard compression).
+ *  Bit 1 = AARU_FEATURE_INCOMPAT_SECTOR_SIZE_SHIFT (biggest sector size stored as a shift). */
+#define AARUF_KNOWN_INCOMPAT_FEATURES   0x3ULL
+/** Biggest sector that can be written, in bytes. SCSI tape block limits are 24-bit, so this holds any tape block. */
+#define AARUF_MAX_SECTOR_SIZE (1U << 24)
+/** Most bytes of sectors bigger than 65535 bytes that are put in a single data block. */
+#define AARUF_MAX_LARGE_SECTOR_BLOCK_SIZE (1U << 24)
 /** Bitmask of all featureCompatibleRo bits understood by this library version.
  *  Bit 0 = AARU_FEATURE_ROCOMPAT_ERASURE (erasure coding parity data).
  *  Bit 1 = AARU_FEATURE_ROCOMPAT_TWIN_SECTORS (twin sector table). */

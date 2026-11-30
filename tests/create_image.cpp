@@ -1745,3 +1745,207 @@ TEST(CreateImageChecksums, NegativeSectorsKeepChecksums)
     EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
     remove(kFilename);
 }
+
+/*
+ * Sectors are not limited to 64 KiB. Variable-sized tape blocks larger than that (QIC-150 dumps reach 256 KiB) must
+ * read back correctly, both while the image is being written and after reopening it, and the header must record the
+ * biggest one as a power-of-two shift.
+ */
+TEST(CreateImageLargeSectors, VariableBlocksOver64KiBReadBack)
+{
+    const char        *kFilename     = "test_large_sectors.aif";
+    constexpr uint32_t kBlockSizes[] = {512,    167424, 262144, 262144, 262144, 262144,
+                                        204800, 262144, 262144, 262144, 131072, 73728};
+    constexpr uint64_t kBlocks       = sizeof(kBlockSizes) / sizeof(kBlockSizes[0]);
+    constexpr uint32_t kMaxBlockSize = 262144;
+
+    auto fill_block = [](uint8_t *buffer, const uint64_t block, const uint32_t size)
+    {
+        uint32_t state = static_cast<uint32_t>(block) * 2654435761U + 1;
+        for(uint32_t i = 0; i < size; i++)
+        {
+            state     = state * 1103515245U + 12345U;
+            buffer[i] = static_cast<uint8_t>(i % 7 == 0 ? state >> 16 : block);
+        }
+    };
+
+    for(const char *options : {"deduplicate=false;compress=false", "deduplicate=true;compress=true"})
+    {
+        SCOPED_TRACE(options);
+
+        void *ctx = aaruf_create(kFilename, 6 /* UnknownTape */, kMaxBlockSize, kBlocks, 0, 0, options,
+                                 reinterpret_cast<const uint8_t *>("gtest"), 5, 0, 0, false);
+        ASSERT_NE(ctx, nullptr) << "Failed to create " << kFilename;
+
+        auto *expected = static_cast<uint8_t *>(malloc(kMaxBlockSize));
+        auto *actual   = static_cast<uint8_t *>(malloc(kMaxBlockSize));
+        ASSERT_NE(expected, nullptr);
+        ASSERT_NE(actual, nullptr);
+
+        for(uint64_t block = 0; block < kBlocks; block++)
+        {
+            fill_block(expected, block, kBlockSizes[block]);
+            ASSERT_EQ(aaruf_write_sector(ctx, block, false, expected, SectorStatusDumped, kBlockSizes[block]),
+                      AARUF_STATUS_OK)
+                << "Failed to write block " << block;
+
+            // Read the block back while it is still in the data block being written
+            uint32_t length = kMaxBlockSize;
+            uint8_t  status = 0;
+            ASSERT_EQ(aaruf_read_sector(ctx, block, false, actual, &length, &status), AARUF_STATUS_OK)
+                << "Failed to read block " << block << " while writing";
+            ASSERT_EQ(length, kBlockSizes[block]);
+            EXPECT_EQ(memcmp(actual, expected, length), 0) << "Block " << block << " differs while writing";
+        }
+
+        ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+        ctx = aaruf_open(kFilename, false, nullptr);
+        ASSERT_NE(ctx, nullptr) << "Failed to open " << kFilename;
+
+        const auto *actx = static_cast<aaruformat_context *>(ctx);
+        EXPECT_NE(actx->header.featureIncompatible & AARU_FEATURE_INCOMPAT_SECTOR_SIZE_SHIFT, 0U);
+        EXPECT_EQ(actx->header.biggestSectorSize, 18U) << "262144 bytes is 1 << 18";
+
+        ImageInfo image_info;
+        ASSERT_EQ(aaruf_get_image_info(ctx, &image_info), AARUF_STATUS_OK);
+        EXPECT_EQ(image_info.SectorSize, kMaxBlockSize);
+
+        for(uint64_t block = 0; block < kBlocks; block++)
+        {
+            // Size probe, as callers that do not know the block size do
+            uint32_t length = 0;
+            uint8_t  status = 0;
+            ASSERT_EQ(aaruf_read_sector(ctx, block, false, nullptr, &length, &status), AARUF_ERROR_BUFFER_TOO_SMALL)
+                << "Unexpected size probe result for block " << block;
+            ASSERT_EQ(length, kBlockSizes[block]);
+
+            fill_block(expected, block, kBlockSizes[block]);
+            ASSERT_EQ(aaruf_read_sector(ctx, block, false, actual, &length, &status), AARUF_STATUS_OK)
+                << "Failed to read block " << block;
+            ASSERT_EQ(length, kBlockSizes[block]);
+            EXPECT_EQ(memcmp(actual, expected, length), 0) << "Block " << block << " differs after reopening";
+        }
+
+        EXPECT_EQ(aaruf_verify_image(ctx), AARUF_STATUS_OK);
+        EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+        free(expected);
+        free(actual);
+        remove(kFilename);
+    }
+}
+
+/*
+ * The biggest sector size only needs a shift when it does not fit in 16 bits. A size that does is stored as it is,
+ * and one that is not a power of two is rounded up.
+ */
+TEST(CreateImageLargeSectors, HeaderBiggestSectorSizeEncoding)
+{
+    const char *kFilename = "test_sector_size_encoding.aif";
+
+    struct
+    {
+        uint32_t size;
+        uint16_t header_value;
+        bool     shift;
+        uint32_t sector_size;
+    } constexpr kCases[] = {{65535, 65535, false, 65535},
+                            {65536, 16, true, 65536},
+                            {200000, 18, true, 262144},
+                            {AARUF_MAX_SECTOR_SIZE, 24, true, AARUF_MAX_SECTOR_SIZE}};
+
+    for(const auto &test : kCases)
+    {
+        SCOPED_TRACE(test.size);
+
+        void *ctx = aaruf_create(kFilename, 6 /* UnknownTape */, test.size, 1, 0, 0,
+                                 "deduplicate=false;compress=false", reinterpret_cast<const uint8_t *>("gtest"), 5, 0,
+                                 0, false);
+        ASSERT_NE(ctx, nullptr);
+
+        auto *data = static_cast<uint8_t *>(calloc(1, test.size));
+        ASSERT_NE(data, nullptr);
+        data[test.size - 1] = 0xA5;
+        ASSERT_EQ(aaruf_write_sector(ctx, 0, false, data, SectorStatusDumped, test.size), AARUF_STATUS_OK);
+        ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+        ctx = aaruf_open(kFilename, false, nullptr);
+        ASSERT_NE(ctx, nullptr);
+
+        const auto *actx = static_cast<aaruformat_context *>(ctx);
+        EXPECT_EQ(actx->header.biggestSectorSize, test.header_value);
+        EXPECT_EQ((actx->header.featureIncompatible & AARU_FEATURE_INCOMPAT_SECTOR_SIZE_SHIFT) != 0, test.shift);
+        EXPECT_EQ(actx->image_info.SectorSize, test.sector_size);
+
+        uint32_t length = test.size;
+        uint8_t  status = 0;
+        auto    *read   = static_cast<uint8_t *>(malloc(test.size));
+        ASSERT_NE(read, nullptr);
+        ASSERT_EQ(aaruf_read_sector(ctx, 0, false, read, &length, &status), AARUF_STATUS_OK);
+        EXPECT_EQ(length, test.size);
+        EXPECT_EQ(memcmp(read, data, test.size), 0);
+
+        EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+        free(data);
+        free(read);
+        remove(kFilename);
+    }
+
+    void *ctx = aaruf_create(kFilename, 6 /* UnknownTape */, 512, 1, 0, 0, "deduplicate=false;compress=false",
+                             reinterpret_cast<const uint8_t *>("gtest"), 5, 0, 0, false);
+    ASSERT_NE(ctx, nullptr);
+    auto *data = static_cast<uint8_t *>(calloc(1, AARUF_MAX_SECTOR_SIZE + 1));
+    ASSERT_NE(data, nullptr);
+    EXPECT_EQ(aaruf_write_sector(ctx, 0, false, data, SectorStatusDumped, AARUF_MAX_SECTOR_SIZE + 1),
+              AARUF_ERROR_INVALID_SECTOR_LENGTH);
+    free(data);
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}
+
+/*
+ * Blocks of sectors bigger than 64 KiB are capped to AARUF_MAX_LARGE_SECTOR_BLOCK_SIZE bytes, so a run of them spans
+ * several data blocks that must all read back.
+ */
+TEST(CreateImageLargeSectors, RunCrossesBlockCap)
+{
+    const char        *kFilename   = "test_large_sector_run.aif";
+    constexpr uint32_t kSectorSize = 262144;
+    constexpr uint64_t kSectors    = AARUF_MAX_LARGE_SECTOR_BLOCK_SIZE / kSectorSize * 2 + 3;
+
+    void *ctx = aaruf_create(kFilename, 6 /* UnknownTape */, kSectorSize, kSectors, 0, 0,
+                             "deduplicate=false;compress=false", reinterpret_cast<const uint8_t *>("gtest"), 5, 0, 0,
+                             false);
+    ASSERT_NE(ctx, nullptr);
+
+    auto *data = static_cast<uint8_t *>(malloc(kSectorSize));
+    ASSERT_NE(data, nullptr);
+
+    for(uint64_t sector = 0; sector < kSectors; sector++)
+    {
+        memset(data, static_cast<int>(sector), kSectorSize);
+        ASSERT_EQ(aaruf_write_sector(ctx, sector, false, data, SectorStatusDumped, kSectorSize), AARUF_STATUS_OK)
+            << "Failed to write sector " << sector;
+    }
+
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+
+    for(uint64_t sector = 0; sector < kSectors; sector++)
+    {
+        uint32_t length = kSectorSize;
+        uint8_t  status = 0;
+        ASSERT_EQ(aaruf_read_sector(ctx, sector, false, data, &length, &status), AARUF_STATUS_OK)
+            << "Failed to read sector " << sector;
+        ASSERT_EQ(length, kSectorSize);
+        EXPECT_EQ(data[0], static_cast<uint8_t>(sector));
+        EXPECT_EQ(data[kSectorSize - 1], static_cast<uint8_t>(sector));
+    }
+
+    EXPECT_EQ(aaruf_verify_image(ctx), AARUF_STATUS_OK);
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    free(data);
+    remove(kFilename);
+}

@@ -33,6 +33,29 @@
 #include "xxhash.h"
 
 /**
+ * @brief Gets how many sectors of a given size a single data block can hold.
+ *
+ * Blocks hold up to 2^dataShift sectors. Sectors bigger than 65535 bytes (tape blocks) are also limited to
+ * AARUF_MAX_LARGE_SECTOR_BLOCK_SIZE bytes per block, and at least one sector.
+ *
+ * @param ctx Pointer to the aaruformat context.
+ * @param sector_size Size in bytes of the sectors in the block.
+ * @return Maximum number of sectors in the block.
+ */
+static uint64_t sectors_per_block(const aaruformat_context *ctx, const uint32_t sector_size)
+{
+    const uint64_t max_sectors = 1ULL << ctx->user_data_ddt_header.dataShift;
+
+    if(sector_size <= UINT16_MAX) return max_sectors;
+
+    const uint64_t large_sectors = AARUF_MAX_LARGE_SECTOR_BLOCK_SIZE / sector_size;
+
+    if(large_sectors == 0) return 1;
+
+    return large_sectors < max_sectors ? large_sectors : max_sectors;
+}
+
+/**
  * @brief Ensures a CD sector prefix/suffix arena can hold @p needed bytes, growing it if required.
  *
  * Arenas loaded from an existing image (resume mode) are exactly block-sized, so growth must happen before
@@ -209,7 +232,7 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector(void *context, uint64_t sector_
         return AARUF_ERROR_SECTOR_OUT_OF_BOUNDS;
     }
 
-    if(length > USHRT_MAX)
+    if(length > AARUF_MAX_SECTOR_SIZE)
     {
         FATAL("Sector length too large");
 
@@ -217,7 +240,7 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector(void *context, uint64_t sector_
         return AARUF_ERROR_INVALID_SECTOR_LENGTH;
     }
 
-    if(length > ctx->header.biggestSectorSize) ctx->header.biggestSectorSize = (uint16_t)length;
+    if(length > header_biggest_sector_size(&ctx->header)) set_header_biggest_sector_size(&ctx->header, length);
 
     // Twins (instances #1..n-1) never take part in rewind detection nor in the image checksums
     if(!ctx->rewinded && !ctx->twin_write_active)
@@ -363,8 +386,7 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector(void *context, uint64_t sector_
     // Close current block first
     if(ctx->writing_buffer != NULL &&
        // When sector size changes or block reaches maximum size
-       (ctx->current_block_header.sectorSize != length ||
-        ctx->current_block_offset == 1 << ctx->user_data_ddt_header.dataShift))
+       (ctx->current_block_header.sectorSize != length || ctx->current_block_offset == sectors_per_block(ctx, length)))
     {
         TRACE("Closing current block before writing new data");
         int error = aaruf_close_current_block(ctx);
@@ -512,9 +534,8 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector(void *context, uint64_t sector_
                 ctx->current_block_header.compression = kCompressionNone;
         }
 
-        uint32_t max_buffer_size =
-            (1 << ctx->user_data_ddt_header.dataShift) * ctx->current_block_header.sectorSize * 2;
-        TRACE("Setting max buffer size to %u bytes", max_buffer_size);
+        const size_t max_buffer_size = (size_t)sectors_per_block(ctx, length) * length * 2;
+        TRACE("Setting max buffer size to %zu bytes", max_buffer_size);
 
         TRACE("Allocating memory for writing buffer");
         ctx->writing_buffer = (uint8_t *)calloc(1, max_buffer_size);
