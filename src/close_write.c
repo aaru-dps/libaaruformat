@@ -3276,6 +3276,7 @@ static void write_tape_file_block(aaruformat_context *ctx)
     // Create the tape file block in memory
     TapeFileHeader tape_file_block = {0};
     tape_file_block.identifier     = TapeFileBlock;
+    tape_file_block.entries        = (uint32_t)tape_file_count;
     tape_file_block.length         = (uint32_t)buffer_size;
     tape_file_block.crc64          = aaruf_crc64_data((uint8_t *)buffer, (uint32_t)tape_file_block.length);
 
@@ -3522,6 +3523,7 @@ static void write_tape_partition_block(aaruformat_context *ctx)
     // Create the tape partition block in memory
     TapePartitionHeader tape_partition_block = {0};
     tape_partition_block.identifier          = TapePartitionBlock;
+    tape_partition_block.entries             = (uint8_t)tape_partition_count;
     tape_partition_block.length              = (uint32_t)buffer_size;
     tape_partition_block.crc64 = aaruf_crc64_data((uint8_t *)buffer, (uint32_t)tape_partition_block.length);
 
