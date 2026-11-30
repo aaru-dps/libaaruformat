@@ -107,6 +107,8 @@ int32_t write_dirty_secondary_ddts_v2(aaruformat_context *ctx);
 void    free_write_secondary_ddts_v2(aaruformat_context *ctx);
 bool    set_ddt_tape(aaruformat_context *ctx, uint64_t sector_address, uint64_t offset, uint64_t block_offset,
                      uint8_t sector_status, uint64_t *ddt_entry);
+int32_t decode_ddt_tape(aaruformat_context *ctx, uint64_t sector_address, uint64_t *offset, uint64_t *block_offset,
+                        uint8_t *sector_status);
 aaru_options parse_options(const char *options, bool *table_shift_found);
 uint64_t     get_filetime_uint64();
 uint64_t              twin_internal_index(const aaruformat_context *ctx, uint64_t sector_address, bool negative);

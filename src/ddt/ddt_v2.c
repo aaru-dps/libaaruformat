@@ -675,6 +675,9 @@ int32_t decode_ddt_entry_v2(aaruformat_context *ctx, const uint64_t sector_addre
         return AARUF_ERROR_NOT_AARUFORMAT;
     }
 
+    // Tapes being written have no DDT table until they are closed
+    if(ctx->is_tape) return decode_ddt_tape(ctx, sector_address, offset, block_offset, sector_status);
+
     if(ctx->user_data_ddt_header.tableShift > 0)
     {
         int32_t result = decode_ddt_multi_level_v2(ctx, sector_address, negative, offset, block_offset, sector_status);
@@ -1362,6 +1365,9 @@ bool set_ddt_entry_v2(aaruformat_context *ctx, const uint64_t sector_address, co
     // Something changed that the next aaruf_flush() has to write
     ctx->dirty_since_flush = true;
 
+    // Tapes being written keep their entries in a hash table, made into a single-level DDT when closing
+    if(ctx->is_tape) return set_ddt_tape(ctx, sector_address, offset, block_offset, sector_status, ddt_entry);
+
     if(ctx->user_data_ddt_header.tableShift > 0)
         return set_ddt_multi_level_v2(ctx, sector_address, negative, offset, block_offset, sector_status, ddt_entry);
 
@@ -2044,7 +2050,7 @@ void free_write_secondary_ddts_v2(aaruformat_context *ctx)
  *
  * @see TapeDdtHashEntry for the hash table entry structure
  * @see set_ddt_entry_v2() for the main DDT entry point that dispatches to this function
- * @see get_ddt_tape() for retrieving tape DDT entries from the hash table
+ * @see decode_ddt_tape() for retrieving tape DDT entries from the hash table
  */
 bool set_ddt_tape(aaruformat_context *ctx, uint64_t sector_address, const uint64_t offset, const uint64_t block_offset,
                   const uint8_t sector_status, uint64_t *ddt_entry)
@@ -2106,4 +2112,52 @@ bool set_ddt_tape(aaruformat_context *ctx, uint64_t sector_address, const uint64
 
     TRACE("Exiting set_ddt_tape() = true");
     return true;
+}
+
+/**
+ * @brief Decodes a DDT entry of a tape image being written.
+ *
+ * Until the image is closed, tape DDT entries are only in the hash table filled by set_ddt_tape(). Entries are
+ * decoded the same way as single-level DDT v2 ones.
+ *
+ * @param ctx Pointer to the aaruformat context, of a tape image being written.
+ * @param sector_address Logical sector (tape block) address to decode.
+ * @param offset Pointer to store the resulting sector offset within the block.
+ * @param block_offset Pointer to store the resulting block offset in the image.
+ * @param sector_status Pointer to store the sector status, SectorStatusNotDumped if the block was not written.
+ *
+ * @return AARUF_STATUS_OK, or AARUF_ERROR_NOT_AARUFORMAT if the context is not a tape image.
+ */
+int32_t decode_ddt_tape(aaruformat_context *ctx, const uint64_t sector_address, uint64_t *offset,
+                        uint64_t *block_offset, uint8_t *sector_status)
+{
+    TRACE("Entering decode_ddt_tape(%p, %" PRIu64 ")", ctx, sector_address);
+
+    if(ctx == NULL || !ctx->is_tape)
+    {
+        FATAL("Image is not tape, wrong function called.");
+        TRACE("Exiting decode_ddt_tape() = AARUF_ERROR_NOT_AARUFORMAT");
+        return AARUF_ERROR_NOT_AARUFORMAT;
+    }
+
+    TapeDdtHashEntry *entry = NULL;
+    HASH_FIND(hh, ctx->tape_ddt, &sector_address, sizeof(uint64_t), entry);
+
+    if(entry == NULL || entry->value == 0)
+    {
+        *sector_status = SectorStatusNotDumped;
+        *offset        = 0;
+        *block_offset  = 0;
+        TRACE("Exiting decode_ddt_tape() = AARUF_STATUS_OK (not dumped)");
+        return AARUF_STATUS_OK;
+    }
+
+    *sector_status            = entry->value >> 60;
+    const uint64_t ddt_entry  = entry->value & 0xFFFFFFFFFFFFFFF;
+    const uint64_t offset_mask = (1ULL << ctx->user_data_ddt_header.dataShift) - 1;
+    *offset                   = ddt_entry & offset_mask;
+    *block_offset = (ddt_entry >> ctx->user_data_ddt_header.dataShift) << ctx->user_data_ddt_header.blockAlignmentShift;
+
+    TRACE("Exiting decode_ddt_tape() = AARUF_STATUS_OK");
+    return AARUF_STATUS_OK;
 }

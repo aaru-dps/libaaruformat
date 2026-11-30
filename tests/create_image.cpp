@@ -1949,3 +1949,99 @@ TEST(CreateImageLargeSectors, RunCrossesBlockCap)
     free(data);
     remove(kFilename);
 }
+
+/*
+ * Tape images, created as Aaru does (no sector size nor count, is_tape set), keep their DDT in a hash table while
+ * written. Variable-sized blocks, over 64 KiB too, must read back both while writing and after reopening, with the
+ * tape files and partitions.
+ */
+TEST(CreateImageTape, VariableBlocksReadBack)
+{
+    const char        *kFilename     = "test_tape_blocks.aif";
+    constexpr uint32_t kBlockSizes[] = {512,    167424, 262144, 262144, 262144, 262144,
+                                        204800, 262144, 262144, 262144, 131072, 73728};
+    constexpr uint64_t kBlocks       = sizeof(kBlockSizes) / sizeof(kBlockSizes[0]);
+    constexpr uint32_t kMaxBlockSize = 262144;
+
+    auto fill_block = [](uint8_t *buffer, const uint64_t block, const uint32_t size)
+    {
+        uint32_t state = static_cast<uint32_t>(block) * 2654435761U + 1;
+        for(uint32_t i = 0; i < size; i++)
+        {
+            state     = state * 1103515245U + 12345U;
+            buffer[i] = static_cast<uint8_t>(i % 7 == 0 ? state >> 16 : block);
+        }
+    };
+
+    for(const char *options : {"deduplicate=false;compress=false", "deduplicate=true;compress=true"})
+    {
+        SCOPED_TRACE(options);
+
+        void *ctx = aaruf_create(kFilename, 6 /* UnknownTape */, 0, 0, 0, 0, options,
+                                 reinterpret_cast<const uint8_t *>("gtest"), 5, 0, 0, true);
+        ASSERT_NE(ctx, nullptr) << "Failed to create " << kFilename;
+
+        auto *expected = static_cast<uint8_t *>(malloc(kMaxBlockSize));
+        auto *actual   = static_cast<uint8_t *>(malloc(kMaxBlockSize));
+        ASSERT_NE(expected, nullptr);
+        ASSERT_NE(actual, nullptr);
+
+        for(uint64_t block = 0; block < kBlocks; block++)
+        {
+            fill_block(expected, block, kBlockSizes[block]);
+            ASSERT_EQ(aaruf_write_sector(ctx, block, false, expected, SectorStatusDumped, kBlockSizes[block]),
+                      AARUF_STATUS_OK)
+                << "Failed to write block " << block;
+        }
+
+        // Read every block back before closing, from the blocks already written and the one being filled
+        for(uint64_t block = 0; block < kBlocks; block++)
+        {
+            fill_block(expected, block, kBlockSizes[block]);
+            uint32_t length = kMaxBlockSize;
+            uint8_t  status = 0;
+            ASSERT_EQ(aaruf_read_sector(ctx, block, false, actual, &length, &status), AARUF_STATUS_OK)
+                << "Failed to read block " << block << " while writing";
+            ASSERT_EQ(length, kBlockSizes[block]);
+            EXPECT_EQ(memcmp(actual, expected, length), 0) << "Block " << block << " differs while writing";
+        }
+
+        ASSERT_EQ(aaruf_set_tape_file(ctx, 0, 0, 0, 0), AARUF_STATUS_OK);
+        ASSERT_EQ(aaruf_set_tape_file(ctx, 0, 1, 1, kBlocks - 1), AARUF_STATUS_OK);
+        ASSERT_EQ(aaruf_set_tape_partition(ctx, 0, 0, kBlocks - 1), AARUF_STATUS_OK);
+        ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+        ctx = aaruf_open(kFilename, false, nullptr);
+        ASSERT_NE(ctx, nullptr) << "Failed to open " << kFilename;
+
+        ImageInfo image_info;
+        ASSERT_EQ(aaruf_get_image_info(ctx, &image_info), AARUF_STATUS_OK);
+        EXPECT_EQ(image_info.Sectors, kBlocks);
+        EXPECT_EQ(image_info.SectorSize, kMaxBlockSize);
+
+        uint64_t first = 0, last = 0;
+        EXPECT_EQ(aaruf_get_tape_file(ctx, 0, 1, &first, &last), AARUF_STATUS_OK);
+        EXPECT_EQ(first, 1U);
+        EXPECT_EQ(last, kBlocks - 1);
+        EXPECT_EQ(aaruf_get_tape_partition(ctx, 0, &first, &last), AARUF_STATUS_OK);
+        EXPECT_EQ(first, 0U);
+        EXPECT_EQ(last, kBlocks - 1);
+
+        for(uint64_t block = 0; block < kBlocks; block++)
+        {
+            fill_block(expected, block, kBlockSizes[block]);
+            uint32_t length = kMaxBlockSize;
+            uint8_t  status = 0;
+            ASSERT_EQ(aaruf_read_sector(ctx, block, false, actual, &length, &status), AARUF_STATUS_OK)
+                << "Failed to read block " << block;
+            ASSERT_EQ(length, kBlockSizes[block]);
+            EXPECT_EQ(memcmp(actual, expected, length), 0) << "Block " << block << " differs after reopening";
+        }
+
+        EXPECT_EQ(aaruf_verify_image(ctx), AARUF_STATUS_OK);
+        EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+        free(expected);
+        free(actual);
+        remove(kFilename);
+    }
+}

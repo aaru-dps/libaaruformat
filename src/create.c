@@ -530,6 +530,7 @@ AARU_EXPORT void *AARU_CALL aaruf_create(const char *filepath, const uint32_t me
         const uint64_t alignment_mask = (1ULL << parsed_options.block_alignment) - 1;
         ctx->next_block_position      = sizeof(AaruHeaderV2);  // Start just after the header
         ctx->next_block_position      = ctx->next_block_position + alignment_mask & ~alignment_mask;
+        ctx->ddt_version              = 2;  // Written as a single-level DDT v2 when closing
         ctx->is_tape                  = 1;
         ctx->tape_ddt                 = NULL;
     }
