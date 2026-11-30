@@ -660,9 +660,12 @@ AARU_EXPORT int32_t AARU_CALL aaruf_read_sector(void *context, const uint64_t se
     }
 
     /* Sanity check: if the cached/read block header looks corrupt, skip directly to EC recovery.
-     * A corrupt header will have garbage sectorSize, compression, or identifier fields. */
-    if(block_header->identifier != DataBlock ||
-       block_header->sectorSize == 0 || block_header->sectorSize > 65536)
+     * A corrupt header will have garbage sectorSize, length, or identifier fields. There is no fixed upper bound
+     * for sectorSize (tape blocks can be hundreds of KiB), so check it against the header's own length instead.
+     * The block being written has no length until it is flushed, so only its sector size can be checked. */
+    if(in_open_block ? block_header->sectorSize == 0
+                     : block_header->identifier != DataBlock || block_header->sectorSize == 0 ||
+                       block_header->length == 0 || block_header->sectorSize > block_header->length)
     {
         TRACE("Block header at offset %" PRIu64 " appears corrupt (id=0x%08X sectorSize=%u)",
               block_offset, block_header->identifier, block_header->sectorSize);
