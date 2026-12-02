@@ -1886,7 +1886,8 @@ AARU_EXPORT int32_t AARU_CALL aaruf_read_sector_long(void *context, const uint64
                             aaruf_ecc_cd_reconstruct_prefix(data, trk.type, sector_address);
                             res = AARUF_STATUS_OK;
                         }
-                        else if((ctx->sector_prefix_ddt[corrected_sector_address] & CD_XFIX_MASK) == NotDumped)
+                        else if((ctx->sector_prefix_ddt[corrected_sector_address] & CD_XFIX_MASK) == NotDumped ||
+                                ctx->sector_prefix_ddt[corrected_sector_address] == 0)
                             res = AARUF_STATUS_SECTOR_NOT_DUMPED;
                         else
                             memcpy(data,
@@ -1942,7 +1943,8 @@ AARU_EXPORT int32_t AARU_CALL aaruf_read_sector_long(void *context, const uint64
                             aaruf_ecc_cd_reconstruct(ctx->ecc_cd_context, data, trk.type);
                             res = AARUF_STATUS_OK;
                         }
-                        else if((ctx->sector_suffix_ddt[corrected_sector_address] & CD_XFIX_MASK) == NotDumped)
+                        else if((ctx->sector_suffix_ddt[corrected_sector_address] & CD_XFIX_MASK) == NotDumped ||
+                                ctx->sector_suffix_ddt[corrected_sector_address] == 0)
                             res = AARUF_STATUS_SECTOR_NOT_DUMPED;
                         else
                             memcpy(data + 2064,
@@ -1997,7 +1999,8 @@ AARU_EXPORT int32_t AARU_CALL aaruf_read_sector_long(void *context, const uint64
                             aaruf_ecc_cd_reconstruct_prefix(data, trk.type, sector_address);
                             res = AARUF_STATUS_OK;
                         }
-                        else if((ctx->sector_prefix_ddt[corrected_sector_address] & CD_XFIX_MASK) == NotDumped)
+                        else if((ctx->sector_prefix_ddt[corrected_sector_address] & CD_XFIX_MASK) == NotDumped ||
+                                ctx->sector_prefix_ddt[corrected_sector_address] == 0)
                             res = AARUF_STATUS_SECTOR_NOT_DUMPED;
                         else
                             memcpy(data,
@@ -2087,7 +2090,8 @@ AARU_EXPORT int32_t AARU_CALL aaruf_read_sector_long(void *context, const uint64
                             else
                                 memset(data + 2348, 0, 4);
                         }
-                        else if((ctx->sector_suffix_ddt[corrected_sector_address] & CD_XFIX_MASK) == NotDumped)
+                        else if((ctx->sector_suffix_ddt[corrected_sector_address] & CD_XFIX_MASK) == NotDumped ||
+                                ctx->sector_suffix_ddt[corrected_sector_address] == 0)
                             res = AARUF_STATUS_SECTOR_NOT_DUMPED;
                         else
                         {
