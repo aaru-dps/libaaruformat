@@ -179,6 +179,9 @@ void process_tape_files_block(aaruformat_context *ctx, const IndexEntry *entry)
     // Check CRC64
     uint64_t crc64 = aaruf_crc64_data(buffer, sizeof(TapeFileEntry) * tape_file_header.entries);
 
+    // Due to how C# wrote it, it is effectively reversed
+    if(ctx->header.imageMajorVersion <= AARUF_VERSION_V1) crc64 = bswap_64(crc64);
+
     if(crc64 != tape_file_header.crc64)
     {
         TRACE("Incorrect CRC found: 0x%" PRIx64 " found, expected 0x%" PRIx64 ", continuing...", crc64,
@@ -399,6 +402,9 @@ void process_tape_partitions_block(aaruformat_context *ctx, const IndexEntry *en
     }
     // Check CRC64
     uint64_t crc64 = aaruf_crc64_data(buffer, sizeof(TapePartitionEntry) * tape_partition_header.entries);
+
+    // Due to how C# wrote it, it is effectively reversed
+    if(ctx->header.imageMajorVersion <= AARUF_VERSION_V1) crc64 = bswap_64(crc64);
 
     if(crc64 != tape_partition_header.crc64)
     {
