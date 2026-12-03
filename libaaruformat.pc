@@ -1,0 +1,13 @@
+prefix=/usr/local
+exec_prefix=${prefix}
+libdir=${prefix}/lib
+includedir=${prefix}/include/libaaruformat
+
+Name: libaaruformat
+Description: Library to read and write AaruFormat disk images
+URL: https://github.com/aaru-dps/libaaruformat
+Version: 1.0.0-beta.3.2
+Requires.private: 
+Libs: -L${libdir} -laaruformat
+Libs.private: 
+Cflags: -I${includedir} -I${includedir}/aaruformat
