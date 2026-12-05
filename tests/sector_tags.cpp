@@ -326,6 +326,79 @@ TEST_F(SectorTagsFixture, AppleTagsConvertedOnRequest)
     remove(kFilename);
 }
 
+/// Widget headers are reported as readable under their own tag type, not as Profile tags.
+TEST_F(SectorTagsFixture, AppleWidgetReadableTags)
+{
+    const auto widget = ReadableTagsAfterLongWrite("test_sector_tags_widget.aif", AppleWidget, 20);
+    ASSERT_GT(widget.size(), static_cast<size_t>(kSectorTagAppleWidget));
+    EXPECT_TRUE(widget[kSectorTagAppleWidget]);
+    EXPECT_FALSE(widget[kSectorTagAppleProfile]);
+    EXPECT_FALSE(widget[kSectorTagAppleSony]);
+
+    const auto profile = ReadableTagsAfterLongWrite("test_sector_tags_profile.aif", AppleProfile, 20);
+    ASSERT_GT(profile.size(), static_cast<size_t>(kSectorTagAppleWidget));
+    EXPECT_TRUE(profile[kSectorTagAppleProfile]);
+    EXPECT_FALSE(profile[kSectorTagAppleWidget]);
+}
+
+/// A Widget keeps the header the Lisa OS writes after the data (flags and version, file ID, used bytes, 3-byte
+/// absolute page, relative page, next and previous blocks, volume and checksum): it is kept as written and converted
+/// to the Profile and Sony layouts on request, and a Profile tag written to a Widget is kept as a Widget header.
+TEST_F(SectorTagsFixture, AppleWidgetHeaderConverted)
+{
+    const char *kFilename = "test_sector_tags_widget_convert.aif";
+
+    void *ctx = aaruf_create(kFilename, AppleWidget, 512, 4, 0, 0, "deduplicate=false;compress=false",
+                             reinterpret_cast<const uint8_t *>("gtest"), 5, 0, 0, false);
+    ASSERT_NE(ctx, nullptr);
+
+    // Boot loader block of a Lisa Office System 3.0 Widget: file 0xBBBB, page 1, volume 0x24
+    const uint8_t widget[20]  = {0x00, 0x00, 0xBB, 0xBB, 0x82, 0x00, 0xFF, 0xFF, 0xFF, 0x00,
+                                 0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x24, 0x68};
+    const uint8_t profile[20] = {0x00, 0x00, 0x00, 0x24, 0xBB, 0xBB, 0x82, 0x00, 0xFF, 0xFF,
+                                 0xFF, 0x68, 0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+    const uint8_t sony[12]    = {0x00, 0x00, 0x00, 0x24, 0xBB, 0xBB, 0x00, 0x01, 0x07, 0xFF, 0x07, 0xFF};
+    uint8_t       sector[532] = {0};
+    memcpy(sector + 512, widget, 20);
+
+    ASSERT_EQ(aaruf_write_sector_long(ctx, 1, false, sector, SectorStatusDumped, 532), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_write_sector(ctx, 2, false, sector, SectorStatusDumped, 512), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_write_sector_tag(ctx, 2, false, profile, 20, kSectorTagAppleProfile), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+
+    for(const uint64_t sector_address : {1ULL, 2ULL})
+    {
+        uint8_t  tag[20];
+        uint32_t length = 20;
+        ASSERT_EQ(aaruf_read_sector_tag(ctx, sector_address, false, tag, &length, kSectorTagAppleWidget),
+                  AARUF_STATUS_OK);
+        EXPECT_EQ(memcmp(tag, widget, 20), 0) << sector_address;
+
+        length = 20;
+        ASSERT_EQ(aaruf_read_sector_tag(ctx, sector_address, false, tag, &length, kSectorTagAppleProfile),
+                  AARUF_STATUS_OK);
+        EXPECT_EQ(memcmp(tag, profile, 20), 0) << sector_address;
+
+        length = 12;
+        ASSERT_EQ(aaruf_read_sector_tag(ctx, sector_address, false, tag, &length, kSectorTagAppleSony),
+                  AARUF_STATUS_OK);
+        EXPECT_EQ(memcmp(tag, sony, 12), 0) << sector_address;
+
+        uint8_t long_sector[532];
+        uint8_t status = 0;
+        length         = sizeof(long_sector);
+        ASSERT_EQ(aaruf_read_sector_long(ctx, sector_address, false, long_sector, &length, &status), AARUF_STATUS_OK);
+        EXPECT_EQ(length, 532U);
+        EXPECT_EQ(memcmp(long_sector + 512, widget, 20), 0) << sector_address;
+    }
+
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}
+
 /// MODE 2 subheaders can be written and read as sector tags, and are reported as readable.
 TEST_F(SectorTagsFixture, CdMode2Subheader)
 {

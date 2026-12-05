@@ -194,9 +194,9 @@ typedef struct TwinComponentDescriptor
 |5
 |Decrypted DVD title key.
 
-|`AppleSonyTag`, `AppleProfileTag`, `PriamDataTowerTag`
+|`AppleSonyTag`, `AppleProfileTag`, `AppleWidgetTag`, `PriamDataTowerTag`
 |Inline
-|12, 20, 24
+|12, 20, 20, 24
 |Block media tag.
 |===
 

@@ -178,6 +178,7 @@ static const CopyableSectorTag copyable_sector_tags[] = {
     {        kSectorTagAppleProfile, 20,  true},
     {      kSectorTagPriamDataTower, 24,  true},
     {         kSectorTagBdSectorEdc,  4,  true},
+    {         kSectorTagAppleWidget, 20,  true},
 };
 
 /** Counters of what was copied. */

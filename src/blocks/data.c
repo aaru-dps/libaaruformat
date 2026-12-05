@@ -518,16 +518,17 @@ int32_t process_data_block(aaruformat_context *ctx, IndexEntry *entry)
             break;
         case kDataTypeAppleProfileTag:
         case kDataTypeAppleSonyTag:
+        case kDataTypeAppleWidgetTag:
         case kDataTypePriamDataTowerTag:
         {
-            const uint32_t stored = entry->dataType == kDataTypeAppleSonyTag      ? 12
-                                    : entry->dataType == kDataTypeAppleProfileTag ? 20
-                                                                                  : 24;
-            uint32_t       native = apple_tag_size(ctx);
+            const int32_t  stored_type = apple_tag_type_from_data_type(entry->dataType);
+            const uint32_t stored      = lisa_tag_size(stored_type);
+            int32_t        native_type = apple_tag_type(ctx);
+            uint32_t       native      = lisa_tag_size(native_type);
 
-            // Older images kept Twiggy (FileWare) tags as Profile tags: keep them in memory in the media's own
-            // format, which is the one written back.
-            if(native != 0 && native != stored)
+            // Older images kept Twiggy (FileWare) tags and Widget headers as Profile tags: keep them in memory in the
+            // media's own format, which is the one written back.
+            if(native_type >= 0 && native_type != stored_type)
             {
                 const uint64_t count     = block_header.length / stored;
                 uint8_t       *converted = calloc(count, native);
@@ -540,19 +541,17 @@ int32_t process_data_block(aaruformat_context *ctx, IndexEntry *entry)
                 }
 
                 for(uint64_t i = 0; i < count; i++)
-                    lisa_tag_convert(data + i * stored, stored, converted + i * native, native);
+                    lisa_tag_convert(data + i * stored, stored_type, converted + i * native, native_type);
 
                 free(data);
                 data = converted;
             }
             else
-                native = stored;
+                native_type = stored_type;
 
             free(ctx->sector_subchannel);
-            ctx->sector_subchannel                                             = data;
-            ctx->readableSectorTags[native == 12   ? kSectorTagAppleSony
-                                    : native == 20 ? kSectorTagAppleProfile
-                                                   : kSectorTagPriamDataTower] = true;
+            ctx->sector_subchannel               = data;
+            ctx->readableSectorTags[native_type] = true;
             break;
         }
         case kDataTypeCdSubHeader:

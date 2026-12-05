@@ -980,7 +980,8 @@ typedef enum
     kSectorTagAppleProfile         = 20,  ///< Apple's Profile sector tags, 20 bytes
     kSectorTagPriamDataTower       = 21,  ///< Priam DataTower sector tags, 24 bytes
     kSectorTagBdSectorEdc          = 22,  ///< Blu-ray sector EDC, 4 bytes
-    MaxSectorTag                   = kSectorTagBdSectorEdc
+    kSectorTagAppleWidget          = 23,  ///< Apple's Widget sector headers, 20 bytes
+    MaxSectorTag                   = kSectorTagAppleWidget
 } SectorTagType;
 
 /** @} */ /* end of SectorTags group */

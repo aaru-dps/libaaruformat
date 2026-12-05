@@ -1555,7 +1555,8 @@ static void write_sector_suffix_ddt(aaruformat_context *ctx)
  *   - R–W channels are typically used for CD+G graphics or CD-TEXT.
  *
  * **Apple block media tags:**
- *   - **AppleProfile / AppleWidget:** 20 bytes per sector (AppleProfileTag).
+ *   - **AppleProfile:** 20 bytes per sector (AppleProfileTag).
+ *   - **AppleWidget:** 20 bytes per sector (AppleWidgetTag).
  *   - **AppleSonyDS / AppleSonySS / AppleFileWare (Twiggy):** 12 bytes per sector (AppleSonyTag).
  *   - **PriamDataTower:** 24 bytes per sector (PriamDataTowerTag).
  *   - Tags encode filesystem metadata, allocation state, or device-specific control information.
@@ -1689,8 +1690,11 @@ static void write_sector_subchannel(aaruformat_context *ctx)
         switch(ctx->image_info.MediaType)
         {
             case AppleProfile:
-            case AppleWidget:
                 subchannel_block.type   = kDataTypeAppleProfileTag;
+                subchannel_block.length = (uint32_t)(ctx->image_info.Sectors + ctx->user_data_ddt_header.overflow) * 20;
+                break;
+            case AppleWidget:
+                subchannel_block.type   = kDataTypeAppleWidgetTag;
                 subchannel_block.length = (uint32_t)(ctx->image_info.Sectors + ctx->user_data_ddt_header.overflow) * 20;
                 break;
             case AppleSonyDS:

@@ -158,6 +158,7 @@ typedef enum
     kDataTypeMiniDiscUtoc =
         111,  ///< User TOC, contains fragments, track names, and can be from 1 to 3 sectors of 2336 bytes
     kDataTypeMiniDiscPtoc = 112,  ///< Pre-mastered TOC that only appears on MD-DATA discs
+    kDataTypeAppleWidgetTag = 113,  ///< Apple Widget (20‑byte) sector header.
 } DataType;
 
 /**

@@ -2229,21 +2229,22 @@ AARU_EXPORT int32_t AARU_CALL aaruf_read_sector_long(void *context, const uint64
 
 /*
  * Copies the Apple/Priam tag of a sector in the requested format: the image keeps the tags of an Apple media in its
- * own format (Sony for Sony and Twiggy diskettes, Profile for ProFile and Widget disks, Priam for the DataTower) and
- * converts them for a caller that asks for another one. Tags of other media are kept as written.
+ * own format (Sony for Sony and Twiggy diskettes, Profile for ProFile disks, Widget headers for Widget disks, Priam for
+ * the DataTower) and converts them for a caller that asks for another one. Tags of other media are kept as written.
  */
 static int read_apple_tag(const aaruformat_context *ctx, const uint64_t sector_address, uint8_t *buffer,
-                          const uint32_t length)
+                          const int32_t type)
 {
-    const uint32_t native = apple_tag_size(ctx);
+    const int32_t  native = apple_tag_type(ctx);
+    const uint32_t length = lisa_tag_size(type);
 
-    if(native == 0 || native == length)
+    if(native < 0 || native == type)
     {
         memcpy(buffer, ctx->sector_subchannel + sector_address * length, length);
         return 0;
     }
 
-    return lisa_tag_convert(ctx->sector_subchannel + sector_address * native, native, buffer, length);
+    return lisa_tag_convert(ctx->sector_subchannel + sector_address * lisa_tag_size(native), native, buffer, type);
 }
 
 /**
@@ -2723,70 +2724,12 @@ AARU_EXPORT int32_t AARU_CALL aaruf_read_sector_tag(const void *context, const u
             TRACE("Exiting aaruf_read_sector_tag() = AARUF_STATUS_OK");
             return AARUF_STATUS_OK;
         case kSectorTagAppleSony:
-            if(ctx->image_info.MetadataMediaType != BlockMedia)
-            {
-                FATAL("Invalid media type for tag");
-                TRACE("Exiting aaruf_read_sector_tag() = AARUF_ERROR_INCORRECT_MEDIA_TYPE");
-                return AARUF_ERROR_INCORRECT_MEDIA_TYPE;
-            }
-
-            if(*length != 12 || buffer == NULL)
-            {
-                *length = 12;
-                FATAL("Incorrect tag size");
-                TRACE("Exiting aaruf_read_sector_tag() = AARUF_ERROR_INCORRECT_DATA_SIZE");
-                return AARUF_ERROR_INCORRECT_DATA_SIZE;
-            }
-
-            // The tag block covers the user area and overflow sectors only, indexed by sector address
-            if(ctx->sector_subchannel == NULL || negative)
-            {
-                FATAL("Sector tag not found");
-                TRACE("Exiting aaruf_read_sector_tag() = AARUF_ERROR_SECTOR_TAG_NOT_PRESENT");
-                return AARUF_ERROR_SECTOR_TAG_NOT_PRESENT;
-            }
-
-            if(read_apple_tag(ctx, sector_address, buffer, 12) != 0)
-            {
-                FATAL("Could not convert the sector tag");
-                TRACE("Exiting aaruf_read_sector_tag() = AARUF_ERROR_INCORRECT_DATA_SIZE");
-                return AARUF_ERROR_INCORRECT_DATA_SIZE;
-            }
-            TRACE("Exiting aaruf_read_sector_tag() = AARUF_STATUS_OK");
-            return AARUF_STATUS_OK;
         case kSectorTagAppleProfile:
-            if(ctx->image_info.MetadataMediaType != BlockMedia)
-            {
-                FATAL("Invalid media type for tag");
-                TRACE("Exiting aaruf_read_sector_tag() = AARUF_ERROR_INCORRECT_MEDIA_TYPE");
-                return AARUF_ERROR_INCORRECT_MEDIA_TYPE;
-            }
-
-            if(*length != 20 || buffer == NULL)
-            {
-                *length = 20;
-                FATAL("Incorrect tag size");
-                TRACE("Exiting aaruf_read_sector_tag() = AARUF_ERROR_INCORRECT_DATA_SIZE");
-                return AARUF_ERROR_INCORRECT_DATA_SIZE;
-            }
-
-            // The tag block covers the user area and overflow sectors only, indexed by sector address
-            if(ctx->sector_subchannel == NULL || negative)
-            {
-                FATAL("Sector tag not found");
-                TRACE("Exiting aaruf_read_sector_tag() = AARUF_ERROR_SECTOR_TAG_NOT_PRESENT");
-                return AARUF_ERROR_SECTOR_TAG_NOT_PRESENT;
-            }
-
-            if(read_apple_tag(ctx, sector_address, buffer, 20) != 0)
-            {
-                FATAL("Could not convert the sector tag");
-                TRACE("Exiting aaruf_read_sector_tag() = AARUF_ERROR_INCORRECT_DATA_SIZE");
-                return AARUF_ERROR_INCORRECT_DATA_SIZE;
-            }
-            TRACE("Exiting aaruf_read_sector_tag() = AARUF_STATUS_OK");
-            return AARUF_STATUS_OK;
+        case kSectorTagAppleWidget:
         case kSectorTagPriamDataTower:
+        {
+            const uint32_t tag_size = lisa_tag_size(tag);
+
             if(ctx->image_info.MetadataMediaType != BlockMedia)
             {
                 FATAL("Invalid media type for tag");
@@ -2794,9 +2737,9 @@ AARU_EXPORT int32_t AARU_CALL aaruf_read_sector_tag(const void *context, const u
                 return AARUF_ERROR_INCORRECT_MEDIA_TYPE;
             }
 
-            if(*length != 24 || buffer == NULL)
+            if(*length != tag_size || buffer == NULL)
             {
-                *length = 24;
+                *length = tag_size;
                 FATAL("Incorrect tag size");
                 TRACE("Exiting aaruf_read_sector_tag() = AARUF_ERROR_INCORRECT_DATA_SIZE");
                 return AARUF_ERROR_INCORRECT_DATA_SIZE;
@@ -2810,7 +2753,7 @@ AARU_EXPORT int32_t AARU_CALL aaruf_read_sector_tag(const void *context, const u
                 return AARUF_ERROR_SECTOR_TAG_NOT_PRESENT;
             }
 
-            if(read_apple_tag(ctx, sector_address, buffer, 24) != 0)
+            if(read_apple_tag(ctx, sector_address, buffer, tag) != 0)
             {
                 FATAL("Could not convert the sector tag");
                 TRACE("Exiting aaruf_read_sector_tag() = AARUF_ERROR_INCORRECT_DATA_SIZE");
@@ -2818,6 +2761,7 @@ AARU_EXPORT int32_t AARU_CALL aaruf_read_sector_tag(const void *context, const u
             }
             TRACE("Exiting aaruf_read_sector_tag() = AARUF_STATUS_OK");
             return AARUF_STATUS_OK;
+        }
         default:
             TRACE("Do not know how to read sector tag %d", tag);
             return AARUF_ERROR_INVALID_TAG;

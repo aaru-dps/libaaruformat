@@ -365,6 +365,8 @@ const char *data_type_to_string(uint16_t type)
             return "Apple Sony Tag";
         case kDataTypePriamDataTowerTag:
             return "Priam DataTower Tag";
+        case kDataTypeAppleWidgetTag:
+            return "Apple Widget Tag";
         case kDataTypeCdMcn:
             return "CD Media Catalogue Number";
         case kDataTypeCdSectorPrefixCorrected:
@@ -1607,6 +1609,8 @@ const char *sector_tag_type_to_string(int32_t type)
             return "Priam DataTower Tag";
         case kSectorTagBdSectorEdc:
             return "Blu-ray Sector EDC";
+        case kSectorTagAppleWidget:
+            return "Apple Widget Tag";
         default:
             return "Unknown Sector Tag";
     }

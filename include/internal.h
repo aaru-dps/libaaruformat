@@ -118,7 +118,10 @@ void                  process_twin_sector_table(aaruformat_context *ctx, const I
 int32_t               verify_twin_sector_table(aaruformat_context *ctx, uint64_t offset);
 int32_t               write_twin_sector_table(aaruformat_context *ctx);
 void                  free_twin_sectors(aaruformat_context *ctx);
+int32_t               apple_tag_type(const aaruformat_context *ctx);
 uint32_t              apple_tag_size(const aaruformat_context *ctx);
+int32_t               apple_tag_type_from_data_type(uint16_t data_type);
+uint16_t              apple_tag_data_type(int32_t type);
 int32_t      aaruf_close_current_block(aaruformat_context *ctx);
 int32_t      aaruf_finalize_write(aaruformat_context *ctx);
 int          compare_extents(const void *a, const void *b);

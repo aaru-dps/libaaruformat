@@ -37,6 +37,7 @@
 #include <string.h>
 
 #include <aaruformat.h>
+#include "aaruformat/structs/lisa_tag.h"
 #include "erasure_internal.h"
 #include "internal.h"
 #include "log.h"
@@ -78,39 +79,64 @@ uint8_t twin_resolve_twin0_status(const aaruformat_context *ctx, const uint64_t 
 }
 
 /**
- * Size of the Apple/Priam tag carried by the media of the context, 0 if none: the Sony tag (12 bytes) of Sony and
- * Twiggy (FileWare) diskettes, the Profile tag (20 bytes) of ProFile and Widget hard disks, the Priam tag (24 bytes)
- * of the Priam DataTower. The image keeps the tags of every sector in that format.
+ * Type of the Apple/Priam tag carried by the media of the context, -1 if none: the Sony tag (12 bytes) of Sony and
+ * Twiggy (FileWare) diskettes, the Profile tag (20 bytes) of ProFile hard disks, the Widget header (20 bytes) of Widget
+ * hard disks, the Priam tag (24 bytes) of the Priam DataTower. The image keeps the tags of every sector in that format.
  */
-uint32_t apple_tag_size(const aaruformat_context *ctx)
+int32_t apple_tag_type(const aaruformat_context *ctx)
 {
     // These media are all block media; the media type alone is enough, also while the image is being opened, before
     // its metadata media type is known
     switch(ctx->image_info.MediaType)
     {
         case AppleProfile:
+            return kSectorTagAppleProfile;
         case AppleWidget:
-            return 20;
+            return kSectorTagAppleWidget;
         case AppleSonySS:
         case AppleSonyDS:
         case AppleFileWare:
-            return 12;
+            return kSectorTagAppleSony;
         case PriamDataTower:
-            return 24;
+            return kSectorTagPriamDataTower;
         default:
-            return 0;
+            return -1;
     }
 }
 
-static uint16_t twin_tag_data_type(const uint32_t size)
+/** Size of the Apple/Priam tag carried by the media of the context, 0 if none. See apple_tag_type(). */
+uint32_t apple_tag_size(const aaruformat_context *ctx) { return lisa_tag_size(apple_tag_type(ctx)); }
+
+/** Sector tag type kept in a block of the given data type, -1 if it is not an Apple/Priam tag block. */
+int32_t apple_tag_type_from_data_type(const uint16_t data_type)
 {
-    switch(size)
+    switch(data_type)
     {
-        case 12:
+        case kDataTypeAppleSonyTag:
+            return kSectorTagAppleSony;
+        case kDataTypeAppleProfileTag:
+            return kSectorTagAppleProfile;
+        case kDataTypeAppleWidgetTag:
+            return kSectorTagAppleWidget;
+        case kDataTypePriamDataTowerTag:
+            return kSectorTagPriamDataTower;
+        default:
+            return -1;
+    }
+}
+
+/** Data type of the block that keeps Apple/Priam tags of the given sector tag type, kDataTypeNone if none. */
+uint16_t apple_tag_data_type(const int32_t type)
+{
+    switch(type)
+    {
+        case kSectorTagAppleSony:
             return kDataTypeAppleSonyTag;
-        case 20:
+        case kSectorTagAppleProfile:
             return kDataTypeAppleProfileTag;
-        case 24:
+        case kSectorTagAppleWidget:
+            return kDataTypeAppleWidgetTag;
+        case kSectorTagPriamDataTower:
             return kDataTypePriamDataTowerTag;
         default:
             return kDataTypeNone;
@@ -958,7 +984,7 @@ static uint16_t twin_component_data_type(const aaruformat_context *ctx, const in
         case kTwinCompTitleKey:
             return kDataTypeDvdTitleKeyDecrypted;
         case kTwinCompTag:
-            return twin_tag_data_type(apple_tag_size(ctx));
+            return apple_tag_data_type(apple_tag_type(ctx));
         default:
             return kDataTypeNone;
     }
@@ -1022,6 +1048,7 @@ static int twin_component_from_descriptor(const TwinComponentDescriptor *descrip
             size = 12;
             break;
         case kDataTypeAppleProfileTag:
+        case kDataTypeAppleWidgetTag:
             comp = kTwinCompTag;
             size = 20;
             break;
@@ -1140,7 +1167,8 @@ static int32_t twin_parse_block(const aaruformat_context *ctx, const uint8_t *ra
         offsets[i] = position;
         position += descriptors[i].size;
 
-        if(map[i] == kTwinCompTag && descriptors[i].size != apple_tag_size(ctx)) map[i] = -1;
+        // Tags of Apple media are kept in the media's own format: tags stored in another are converted when read
+        if(map[i] == kTwinCompTag && apple_tag_type(ctx) < 0) map[i] = -1;
     }
 
     if(position > header.recordSize || map[0] != kTwinCompData)
@@ -1194,7 +1222,15 @@ static int32_t twin_parse_block(const aaruformat_context *ctx, const uint8_t *ra
             {
                 if(map[i] < 0 || (present & 1U << i) == 0) continue;
 
-                memcpy(twin_instance_field(inst, map[i]), record + offsets[i], descriptors[i].size);
+                if(map[i] == kTwinCompTag)
+                {
+                    if(lisa_tag_convert(record + offsets[i], apple_tag_type_from_data_type(descriptors[i].dataType),
+                                        twin_instance_field(inst, map[i]), apple_tag_type(ctx)) != 0)
+                        continue;
+                }
+                else
+                    memcpy(twin_instance_field(inst, map[i]), record + offsets[i], descriptors[i].size);
+
                 inst->present |= 1U << map[i];
             }
         }

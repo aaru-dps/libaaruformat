@@ -112,4 +112,5 @@ The most current and authoritative list is always maintained in the `libaaruform
 |98 |Nintendo Wii U partition-to-key mapping with regions
 |99 |Nintendo Wii partition-to-key mapping with regions
 |100 |Nintendo GameCube/Wii junk region map with LFG seeds
+|113 |Apple Widget tag (20 bytes)
 |===

@@ -63,6 +63,8 @@
 
 #include <stdlib.h>
 
+#include "aaru.h"
+
 #define SONY_BLOCK_NUMBER_MASK  0x07FFU
 #define SONY_BLOCK_VALID_FLAG   0x8000U
 #define SONY_BLOCK_ALLOWED_MASK (SONY_BLOCK_VALID_FLAG | SONY_BLOCK_NUMBER_MASK)  ///< Preserve valid bit + 11-bit index
@@ -494,58 +496,226 @@ uint8_t *sony_tag_to_bytes(sony_tag tag)
 }
 
 /**
- * @brief Convert a tag between the Sony (12 bytes), Profile (20 bytes) and Priam (24 bytes) layouts.
+ * @brief Parse a 20-byte Widget block header into a ::widget_tag structure.
  *
- * Used where an image keeps its tags in one layout and the caller reads or writes another. Fields that only one of
- * the layouts has are lost or zeroed as in the conversions above.
+ * The Widget keeps its header after the data: flags in the high nibble of the first byte, a 12-bit version, the file
+ * ID, the used bytes with the checksum present flag, then 3-byte absolute page, relative page, next and previous
+ * blocks, the volume and the checksum of the block. Multi-byte values are big-endian.
+ *
+ * @param bytes Pointer to at least 20 consecutive bytes containing a raw Widget header.
+ * @return A populated ::widget_tag structure.
+ * @warning Undefined behavior if bytes is NULL or shorter than 20 bytes.
+ */
+widget_tag bytes_to_widget_tag(const uint8_t *bytes)
+{
+    widget_tag tag = {0};
+
+    tag.flags      = (bytes[0] & 0xF0) >> 4;
+    tag.version    = (uint16_t)((bytes[0] & 0x0F) << 8 | bytes[1]);
+    tag.file_id    = (int16_t)(bytes[2] << 8 | bytes[3]);
+    tag.used_bytes = (uint16_t)((bytes[4] & 0x7F) << 8 | bytes[5]);
+    tag.valid_chk  = (bytes[4] & 0x80) != 0;
+    tag.abs_page   = (uint32_t)(bytes[6] << 16 | bytes[7] << 8 | bytes[8]);
+    tag.rel_page   = (uint32_t)(bytes[9] << 16 | bytes[10] << 8 | bytes[11]);
+    tag.next_block = (uint32_t)(bytes[12] << 16 | bytes[13] << 8 | bytes[14]);
+    tag.prev_block = (uint32_t)(bytes[15] << 16 | bytes[16] << 8 | bytes[17]);
+    tag.volume     = bytes[18];
+    tag.checksum   = bytes[19];
+
+    return tag;
+}
+
+/**
+ * @brief Serialize a ::widget_tag into a newly allocated 20-byte big-endian Widget block header.
+ *
+ * Layout matches bytes_to_widget_tag(). Only the low 12 bits of the version and the low 4 bits of the flags are kept.
+ *
+ * @param tag Widget tag to serialize.
+ * @return Pointer to a 20-byte buffer, or NULL on allocation failure.
+ * @retval NULL Allocation failure.
+ * @note Caller must free() the returned buffer.
+ */
+uint8_t *widget_tag_to_bytes(const widget_tag tag)
+{
+    uint8_t *bytes = calloc(1, 20);
+    if(!bytes) return NULL;
+
+    const uint16_t version    = tag.version & 0x0FFFU;
+    const int16_t  file_id    = tag.file_id;
+    const uint16_t used_bytes = (uint16_t)(tag.used_bytes & 0x7FFFU);
+    const uint32_t abs_page   = tag.abs_page & 0xFFFFFFU;
+    const uint32_t rel_page   = tag.rel_page & 0xFFFFFFU;
+    const uint32_t next_block = tag.next_block & 0xFFFFFFU;
+    const uint32_t prev_block = tag.prev_block & 0xFFFFFFU;
+
+    bytes[0] = (uint8_t)((tag.flags & 0x0FU) << 4 | (version >> 8 & 0x0F));
+    bytes[1] = (uint8_t)(version & 0xFF);
+    bytes[2] = (uint8_t)((file_id >> 8) & 0xFF);
+    bytes[3] = (uint8_t)(file_id & 0xFF);
+    bytes[4] = (uint8_t)((used_bytes >> 8) & 0x7F);
+    if(tag.valid_chk) bytes[4] |= 0x80U;
+    bytes[5]  = (uint8_t)(used_bytes & 0xFF);
+    bytes[6]  = (uint8_t)((abs_page >> 16) & 0xFF);
+    bytes[7]  = (uint8_t)((abs_page >> 8) & 0xFF);
+    bytes[8]  = (uint8_t)(abs_page & 0xFF);
+    bytes[9]  = (uint8_t)((rel_page >> 16) & 0xFF);
+    bytes[10] = (uint8_t)((rel_page >> 8) & 0xFF);
+    bytes[11] = (uint8_t)(rel_page & 0xFF);
+    bytes[12] = (uint8_t)((next_block >> 16) & 0xFF);
+    bytes[13] = (uint8_t)((next_block >> 8) & 0xFF);
+    bytes[14] = (uint8_t)(next_block & 0xFF);
+    bytes[15] = (uint8_t)((prev_block >> 16) & 0xFF);
+    bytes[16] = (uint8_t)((prev_block >> 8) & 0xFF);
+    bytes[17] = (uint8_t)(prev_block & 0xFF);
+    bytes[18] = tag.volume;
+    bytes[19] = tag.checksum;
+
+    return bytes;
+}
+
+/**
+ * @brief Convert a ::profile_tag to a ::widget_tag.
+ *
+ * The Widget's flags are the high nibble of the byte holding the kind and reserved bits, as the Lisa OS Widget driver
+ * takes them. The version keeps its low 12 bits. The checksum byte is copied, although the Widget's covers the whole
+ * block.
+ *
+ * @param tag Source Profile tag.
+ * @return Widget tag with mapped values.
+ */
+widget_tag profile_tag_to_widget(const profile_tag tag)
+{
+    widget_tag widget = {0};
+
+    widget.flags      = (uint8_t)(((tag.kind & 0x3U) << 6 | (tag.reserved & 0x3FU)) >> 4);
+    widget.version    = tag.version & 0x0FFFU;
+    widget.file_id    = tag.file_id;
+    widget.valid_chk  = tag.valid_chk;
+    widget.used_bytes = tag.used_bytes;
+    widget.abs_page   = tag.abs_page;
+    widget.rel_page   = tag.rel_page;
+    widget.next_block = tag.next_block;
+    widget.prev_block = tag.prev_block;
+    widget.volume     = tag.volume;
+    widget.checksum   = tag.checksum;
+
+    return widget;
+}
+
+/**
+ * @brief Convert a ::widget_tag to a ::profile_tag.
+ *
+ * The flags become the high nibble of the kind and reserved bits; the relative page is narrowed to 16 bits.
+ *
+ * @param tag Source Widget tag.
+ * @return Profile tag with mapped values.
+ */
+profile_tag widget_tag_to_profile(const widget_tag tag)
+{
+    profile_tag profile = {0};
+
+    profile.version    = tag.version;
+    profile.kind       = (tag.flags >> 2) & 0x3U;
+    profile.reserved   = (tag.flags & 0x3U) << 4;
+    profile.volume     = tag.volume;
+    profile.file_id    = tag.file_id;
+    profile.valid_chk  = tag.valid_chk;
+    profile.used_bytes = tag.used_bytes;
+    profile.abs_page   = tag.abs_page;
+    profile.checksum   = tag.checksum;
+    profile.rel_page   = (uint16_t)tag.rel_page;
+    profile.next_block = tag.next_block;
+    profile.prev_block = tag.prev_block;
+
+    return profile;
+}
+
+/**
+ * @brief Size of a tag of the given type.
+ *
+ * @param type SectorTagType of the tag.
+ * @return 12 for Sony tags, 20 for Profile tags and Widget headers, 24 for Priam tags, 0 for any other type.
+ */
+uint32_t lisa_tag_size(const int32_t type)
+{
+    switch(type)
+    {
+        case kSectorTagAppleSony:
+            return 12;
+        case kSectorTagAppleProfile:
+        case kSectorTagAppleWidget:
+            return 20;
+        case kSectorTagPriamDataTower:
+            return 24;
+        default:
+            return 0;
+    }
+}
+
+/**
+ * @brief Convert a tag between the Sony (12 bytes), Profile (20 bytes), Widget (20 bytes) and Priam (24 bytes)
+ * layouts.
+ *
+ * Used where an image keeps its tags in one layout and the caller reads or writes another. The layout is told by the
+ * tag type, as the Profile tag and the Widget header have the same size. Fields that only one of the layouts has are
+ * lost or zeroed as in the conversions above.
  *
  * @param src Source tag bytes.
- * @param src_size Size of the source tag: 12, 20 or 24.
- * @param dst Destination buffer of @p dst_size bytes.
- * @param dst_size Size of the destination tag: 12, 20 or 24.
- * @return 0 on success, -1 if a size is not one of the three.
+ * @param src_type SectorTagType of the source tag.
+ * @param dst Destination buffer, as long as a tag of @p dst_type.
+ * @param dst_type SectorTagType of the destination tag.
+ * @return 0 on success, -1 if a type is not one of the four.
  */
-int lisa_tag_convert(const uint8_t *src, const uint32_t src_size, uint8_t *dst, const uint32_t dst_size)
+int lisa_tag_convert(const uint8_t *src, const int32_t src_type, uint8_t *dst, const int32_t dst_type)
 {
-    profile_tag profile;
-    sony_tag    sony;
-    priam_tag   priam;
-    uint8_t    *bytes = NULL;
+    profile_tag    profile;
+    uint8_t       *bytes;
+    const uint32_t src_size = lisa_tag_size(src_type);
+    const uint32_t dst_size = lisa_tag_size(dst_type);
 
-    if(src == NULL || dst == NULL) return -1;
+    if(src == NULL || dst == NULL || src_size == 0 || dst_size == 0) return -1;
 
-    if(src_size == dst_size)
+    if(src_type == dst_type)
     {
-        if(src_size != 12 && src_size != 20 && src_size != 24) return -1;
         for(uint32_t i = 0; i < src_size; i++) dst[i] = src[i];
         return 0;
     }
 
-    switch(src_size)
+    switch(src_type)
     {
-        case 12:
-            sony = bytes_to_sony_tag(src);
-            if(dst_size == 20)
-                bytes = profile_tag_to_bytes(sony_tag_to_profile(sony));
-            else if(dst_size == 24)
-                bytes = priam_tag_to_bytes(sony_tag_to_priam(sony));
+        case kSectorTagAppleSony:
+            profile = sony_tag_to_profile(bytes_to_sony_tag(src));
             break;
-        case 20:
+        case kSectorTagAppleProfile:
             profile = bytes_to_profile_tag(src);
-            if(dst_size == 12)
-                bytes = sony_tag_to_bytes(profile_tag_to_sony(profile));
-            else if(dst_size == 24)
-                bytes = priam_tag_to_bytes(profile_tag_to_priam(profile));
             break;
-        case 24:
-            priam = bytes_to_priam_tag(src);
-            if(dst_size == 12)
-                bytes = sony_tag_to_bytes(priam_tag_to_sony(priam));
-            else if(dst_size == 20)
-                bytes = profile_tag_to_bytes(priam_tag_to_profile(priam));
+        case kSectorTagAppleWidget:
+            profile = widget_tag_to_profile(bytes_to_widget_tag(src));
+            break;
+        case kSectorTagPriamDataTower:
+            profile = priam_tag_to_profile(bytes_to_priam_tag(src));
             break;
         default:
+            return -1;
+    }
+
+    // Every layout goes through the Profile tag, which has all the fields but the Priam's disk size
+    switch(dst_type)
+    {
+        case kSectorTagAppleSony:
+            bytes = sony_tag_to_bytes(profile_tag_to_sony(profile));
             break;
+        case kSectorTagAppleProfile:
+            bytes = profile_tag_to_bytes(profile);
+            break;
+        case kSectorTagAppleWidget:
+            bytes = widget_tag_to_bytes(profile_tag_to_widget(profile));
+            break;
+        case kSectorTagPriamDataTower:
+            bytes = priam_tag_to_bytes(profile_tag_to_priam(profile));
+            break;
+        default:
+            return -1;
     }
 
     if(bytes == NULL) return -1;
