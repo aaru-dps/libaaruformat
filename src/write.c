@@ -1406,7 +1406,8 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector_long(void *context, uint64_t se
                         {
                             const sony_tag decoded_sony_tag = bytes_to_sony_tag(data + 512);
 
-                            if(ctx->image_info.MediaType == AppleProfile || ctx->image_info.MediaType == AppleFileWare)
+                            if(ctx->image_info.MediaType == AppleProfile || ctx->image_info.MediaType == AppleFileWare ||
+                               ctx->image_info.MediaType == AppleWidget)
                             {
                                 const profile_tag decoded_profile_tag = sony_tag_to_profile(decoded_sony_tag);
                                 newTag                                = profile_tag_to_bytes(decoded_profile_tag);
@@ -1432,7 +1433,8 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector_long(void *context, uint64_t se
                         {
                             const profile_tag decoded_profile_tag = bytes_to_profile_tag(data + 512);
 
-                            if(ctx->image_info.MediaType == AppleProfile || ctx->image_info.MediaType == AppleFileWare)
+                            if(ctx->image_info.MediaType == AppleProfile || ctx->image_info.MediaType == AppleFileWare ||
+                               ctx->image_info.MediaType == AppleWidget)
                             {
                                 newTag = malloc(20);
                                 memcpy(newTag, data + 512, 20);
@@ -1457,7 +1459,8 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector_long(void *context, uint64_t se
                         case 24:
                         {
                             const priam_tag decoded_priam_tag = bytes_to_priam_tag(data + 512);
-                            if(ctx->image_info.MediaType == AppleProfile || ctx->image_info.MediaType == AppleFileWare)
+                            if(ctx->image_info.MediaType == AppleProfile || ctx->image_info.MediaType == AppleFileWare ||
+                               ctx->image_info.MediaType == AppleWidget)
                             {
                                 const profile_tag decoded_profile_tag = priam_tag_to_profile(decoded_priam_tag);
                                 newTag                                = profile_tag_to_bytes(decoded_profile_tag);

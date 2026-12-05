@@ -1690,6 +1690,7 @@ static void write_sector_subchannel(aaruformat_context *ctx)
         {
             case AppleProfile:
             case AppleFileWare:
+            case AppleWidget:
                 subchannel_block.type   = kDataTypeAppleProfileTag;
                 subchannel_block.length = (uint32_t)(ctx->image_info.Sectors + ctx->user_data_ddt_header.overflow) * 20;
                 break;
