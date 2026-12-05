@@ -492,3 +492,66 @@ uint8_t *sony_tag_to_bytes(sony_tag tag)
 
     return bytes;
 }
+
+/**
+ * @brief Convert a tag between the Sony (12 bytes), Profile (20 bytes) and Priam (24 bytes) layouts.
+ *
+ * Used where an image keeps its tags in one layout and the caller reads or writes another. Fields that only one of
+ * the layouts has are lost or zeroed as in the conversions above.
+ *
+ * @param src Source tag bytes.
+ * @param src_size Size of the source tag: 12, 20 or 24.
+ * @param dst Destination buffer of @p dst_size bytes.
+ * @param dst_size Size of the destination tag: 12, 20 or 24.
+ * @return 0 on success, -1 if a size is not one of the three.
+ */
+int lisa_tag_convert(const uint8_t *src, const uint32_t src_size, uint8_t *dst, const uint32_t dst_size)
+{
+    profile_tag profile;
+    sony_tag    sony;
+    priam_tag   priam;
+    uint8_t    *bytes = NULL;
+
+    if(src == NULL || dst == NULL) return -1;
+
+    if(src_size == dst_size)
+    {
+        if(src_size != 12 && src_size != 20 && src_size != 24) return -1;
+        for(uint32_t i = 0; i < src_size; i++) dst[i] = src[i];
+        return 0;
+    }
+
+    switch(src_size)
+    {
+        case 12:
+            sony = bytes_to_sony_tag(src);
+            if(dst_size == 20)
+                bytes = profile_tag_to_bytes(sony_tag_to_profile(sony));
+            else if(dst_size == 24)
+                bytes = priam_tag_to_bytes(sony_tag_to_priam(sony));
+            break;
+        case 20:
+            profile = bytes_to_profile_tag(src);
+            if(dst_size == 12)
+                bytes = sony_tag_to_bytes(profile_tag_to_sony(profile));
+            else if(dst_size == 24)
+                bytes = priam_tag_to_bytes(profile_tag_to_priam(profile));
+            break;
+        case 24:
+            priam = bytes_to_priam_tag(src);
+            if(dst_size == 12)
+                bytes = sony_tag_to_bytes(priam_tag_to_sony(priam));
+            else if(dst_size == 20)
+                bytes = profile_tag_to_bytes(priam_tag_to_profile(priam));
+            break;
+        default:
+            break;
+    }
+
+    if(bytes == NULL) return -1;
+
+    for(uint32_t i = 0; i < dst_size; i++) dst[i] = bytes[i];
+    free(bytes);
+
+    return 0;
+}

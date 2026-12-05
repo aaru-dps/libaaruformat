@@ -92,4 +92,7 @@ priam_tag   profile_tag_to_priam(profile_tag tag);
 sony_tag    profile_tag_to_sony(profile_tag tag);
 sony_tag    priam_tag_to_sony(priam_tag tag);
 
+/* Converts a tag of src_size bytes to dst_size bytes, both 12 (Sony), 20 (Profile) or 24 (Priam); 0 on success */
+int lisa_tag_convert(const uint8_t *src, uint32_t src_size, uint8_t *dst, uint32_t dst_size);
+
 #endif  // LIBAARUFORMAT_LISA_TAG_H

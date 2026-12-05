@@ -1399,95 +1399,36 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector_long(void *context, uint64_t se
                     uint8_t *newTag;
                     int      newTagSize = 0;
 
-                    switch(length - 512)
+                    const uint32_t given = length - 512;
+
+                    if(given == 0)
+                        return aaruf_write_sector(context, sector_address, negative, data, sector_status, 512);
+
+                    if(given != 12 && given != 20 && given != 24)
                     {
-                        // Sony tag
-                        case 12:
-                        {
-                            const sony_tag decoded_sony_tag = bytes_to_sony_tag(data + 512);
+                        FATAL("Incorrect sector size");
+                        TRACE("Exiting aaruf_write_sector() = AARUF_ERROR_INCORRECT_DATA_SIZE");
+                        return AARUF_ERROR_INCORRECT_DATA_SIZE;
+                    }
 
-                            if(ctx->image_info.MediaType == AppleProfile || ctx->image_info.MediaType == AppleFileWare ||
-                               ctx->image_info.MediaType == AppleWidget)
-                            {
-                                const profile_tag decoded_profile_tag = sony_tag_to_profile(decoded_sony_tag);
-                                newTag                                = profile_tag_to_bytes(decoded_profile_tag);
-                                newTagSize                            = 20;
-                            }
-                            else if(ctx->image_info.MediaType == PriamDataTower)
-                            {
-                                const priam_tag decoded_priam_tag = sony_tag_to_priam(decoded_sony_tag);
-                                newTag                            = priam_tag_to_bytes(decoded_priam_tag);
-                                newTagSize                        = 24;
-                            }
-                            else if(ctx->image_info.MediaType == AppleSonyDS ||
-                                    ctx->image_info.MediaType == AppleSonySS)
-                            {
-                                newTag = malloc(12);
-                                memcpy(newTag, data + 512, 12);
-                                newTagSize = 12;
-                            }
-                            break;
-                        }
-                            // Profile tag
-                        case 20:
-                        {
-                            const profile_tag decoded_profile_tag = bytes_to_profile_tag(data + 512);
+                    // The image keeps the tags in the media's own format: Sony for Sony and Twiggy diskettes,
+                    // Profile for ProFile and Widget disks, Priam for the DataTower
+                    newTagSize = (int)apple_tag_size(ctx);
+                    newTag     = malloc(newTagSize);
 
-                            if(ctx->image_info.MediaType == AppleProfile || ctx->image_info.MediaType == AppleFileWare ||
-                               ctx->image_info.MediaType == AppleWidget)
-                            {
-                                newTag = malloc(20);
-                                memcpy(newTag, data + 512, 20);
-                                newTagSize = 20;
-                            }
-                            else if(ctx->image_info.MediaType == PriamDataTower)
-                            {
-                                const priam_tag decoded_priam_tag = profile_tag_to_priam(decoded_profile_tag);
-                                newTag                            = priam_tag_to_bytes(decoded_priam_tag);
-                                newTagSize                        = 24;
-                            }
-                            else if(ctx->image_info.MediaType == AppleSonyDS ||
-                                    ctx->image_info.MediaType == AppleSonySS)
-                            {
-                                const sony_tag decoded_sony_tag = profile_tag_to_sony(decoded_profile_tag);
-                                newTag                          = sony_tag_to_bytes(decoded_sony_tag);
-                                newTagSize                      = 12;
-                            }
-                            break;
-                        }
-                            // Priam tag
-                        case 24:
-                        {
-                            const priam_tag decoded_priam_tag = bytes_to_priam_tag(data + 512);
-                            if(ctx->image_info.MediaType == AppleProfile || ctx->image_info.MediaType == AppleFileWare ||
-                               ctx->image_info.MediaType == AppleWidget)
-                            {
-                                const profile_tag decoded_profile_tag = priam_tag_to_profile(decoded_priam_tag);
-                                newTag                                = profile_tag_to_bytes(decoded_profile_tag);
-                                newTagSize                            = 20;
-                            }
-                            else if(ctx->image_info.MediaType == PriamDataTower)
-                            {
-                                newTag = malloc(24);
-                                memcpy(newTag, data + 512, 24);
-                                newTagSize = 24;
-                            }
-                            else if(ctx->image_info.MediaType == AppleSonyDS ||
-                                    ctx->image_info.MediaType == AppleSonySS)
-                            {
-                                const sony_tag decoded_sony_tag = priam_tag_to_sony(decoded_priam_tag);
-                                newTag                          = sony_tag_to_bytes(decoded_sony_tag);
-                                newTagSize                      = 12;
-                            }
-                            break;
-                        }
-                        case 0:
-                            newTagSize = 0;
-                            break;
-                        default:
-                            FATAL("Incorrect sector size");
-                            TRACE("Exiting aaruf_write_sector() = AARUF_ERROR_INCORRECT_DATA_SIZE");
-                            return AARUF_ERROR_INCORRECT_DATA_SIZE;
+                    if(newTag == NULL)
+                    {
+                        FATAL("Could not allocate memory for the sector tag");
+                        TRACE("Exiting aaruf_write_sector() = AARUF_ERROR_NOT_ENOUGH_MEMORY");
+                        return AARUF_ERROR_NOT_ENOUGH_MEMORY;
+                    }
+
+                    if(lisa_tag_convert(data + 512, given, newTag, (uint32_t)newTagSize) != 0)
+                    {
+                        free(newTag);
+                        FATAL("Could not convert the sector tag");
+                        TRACE("Exiting aaruf_write_sector() = AARUF_ERROR_INCORRECT_DATA_SIZE");
+                        return AARUF_ERROR_INCORRECT_DATA_SIZE;
                     }
 
                     if(newTagSize == 0)
@@ -2264,6 +2205,38 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_media_tag(void *context, const uint8_t
     return AARUF_STATUS_OK;
 }
 
+/*
+ * Stores the Apple/Priam tag of a sector: the image keeps the tags of an Apple media in its own format (Sony for Sony
+ * and Twiggy diskettes, Profile for ProFile and Widget disks, Priam for the DataTower), converting a tag given in
+ * another one. Tags of other media are kept as written.
+ */
+static int32_t write_apple_tag(aaruformat_context *ctx, const uint64_t sector_address, const uint8_t *data,
+                               const uint32_t length)
+{
+    const uint32_t native = apple_tag_size(ctx);
+    const uint32_t size   = native != 0 ? native : length;
+
+    if(ctx->sector_subchannel == NULL)
+        ctx->sector_subchannel = calloc(1, size * (ctx->image_info.Sectors + ctx->user_data_ddt_header.overflow));
+
+    if(ctx->sector_subchannel == NULL)
+    {
+        FATAL("Could not allocate memory for the sector tags");
+        return AARUF_ERROR_NOT_ENOUGH_MEMORY;
+    }
+
+    if(size == length)
+        memcpy(ctx->sector_subchannel + sector_address * size, data, size);
+    else if(lisa_tag_convert(data, length, ctx->sector_subchannel + sector_address * size, size) != 0)
+    {
+        FATAL("Could not convert the sector tag");
+        return AARUF_ERROR_INCORRECT_DATA_SIZE;
+    }
+
+    ctx->dirty_sector_subchannel_block = true;  // Mark subchannel block as dirty
+    return AARUF_STATUS_OK;
+}
+
 /**
  * @brief Writes per-sector tag data (auxiliary metadata) for a specific sector.
  *
@@ -2839,21 +2812,12 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector_tag(void *context, const uint64
                 return AARUF_ERROR_SECTOR_OUT_OF_BOUNDS;
             }
 
-            if(ctx->sector_subchannel == NULL)
-                ctx->sector_subchannel = calloc(1, 12 * (ctx->image_info.Sectors + ctx->user_data_ddt_header.overflow));
-
-            if(ctx->sector_subchannel == NULL)
             {
-                FATAL("Could not allocate memory for Apple Sony tag");
+                const int32_t res = write_apple_tag(ctx, sector_address, data, 12);
 
-                TRACE("Exiting aaruf_write_sector_tag() = AARUF_ERROR_NOT_ENOUGH_MEMORY");
-                return AARUF_ERROR_NOT_ENOUGH_MEMORY;
+                TRACE("Exiting aaruf_write_sector_tag() = %d", res);
+                return res;
             }
-
-            memcpy(ctx->sector_subchannel + sector_address * 12, data, 12);
-            ctx->dirty_sector_subchannel_block = true;  // Mark subchannel block as dirty
-            TRACE("Exiting aaruf_write_sector_tag() = AARUF_STATUS_OK");
-            return AARUF_STATUS_OK;
         case kSectorTagAppleProfile:
             if(ctx->image_info.MetadataMediaType != BlockMedia)
             {
@@ -2877,21 +2841,12 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector_tag(void *context, const uint64
                 return AARUF_ERROR_SECTOR_OUT_OF_BOUNDS;
             }
 
-            if(ctx->sector_subchannel == NULL)
-                ctx->sector_subchannel = calloc(1, 20 * (ctx->image_info.Sectors + ctx->user_data_ddt_header.overflow));
-
-            if(ctx->sector_subchannel == NULL)
             {
-                FATAL("Could not allocate memory for Apple Profile tag");
+                const int32_t res = write_apple_tag(ctx, sector_address, data, 20);
 
-                TRACE("Exiting aaruf_write_sector_tag() = AARUF_ERROR_NOT_ENOUGH_MEMORY");
-                return AARUF_ERROR_NOT_ENOUGH_MEMORY;
+                TRACE("Exiting aaruf_write_sector_tag() = %d", res);
+                return res;
             }
-
-            memcpy(ctx->sector_subchannel + sector_address * 20, data, 20);
-            ctx->dirty_sector_subchannel_block = true;  // Mark subchannel block as dirty
-            TRACE("Exiting aaruf_write_sector_tag() = AARUF_STATUS_OK");
-            return AARUF_STATUS_OK;
         case kSectorTagPriamDataTower:
             if(ctx->image_info.MetadataMediaType != BlockMedia)
             {
@@ -2915,21 +2870,12 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector_tag(void *context, const uint64
                 return AARUF_ERROR_SECTOR_OUT_OF_BOUNDS;
             }
 
-            if(ctx->sector_subchannel == NULL)
-                ctx->sector_subchannel = calloc(1, 24 * (ctx->image_info.Sectors + ctx->user_data_ddt_header.overflow));
-
-            if(ctx->sector_subchannel == NULL)
             {
-                FATAL("Could not allocate memory for Priam Data Tower tag");
+                const int32_t res = write_apple_tag(ctx, sector_address, data, 24);
 
-                TRACE("Exiting aaruf_write_sector_tag() = AARUF_ERROR_NOT_ENOUGH_MEMORY");
-                return AARUF_ERROR_NOT_ENOUGH_MEMORY;
+                TRACE("Exiting aaruf_write_sector_tag() = %d", res);
+                return res;
             }
-
-            memcpy(ctx->sector_subchannel + sector_address * 24, data, 24);
-            ctx->dirty_sector_subchannel_block = true;  // Mark subchannel block as dirty
-            TRACE("Exiting aaruf_write_sector_tag() = AARUF_STATUS_OK");
-            return AARUF_STATUS_OK;
         case kSectorTagBdSectorEdc:
             if(ctx->image_info.MetadataMediaType != OpticalDisc)
             {

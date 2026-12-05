@@ -203,6 +203,129 @@ TEST_F(SectorTagsFixture, AppleTagsWithNegativeSectors)
     remove(kFilename);
 }
 
+/// Twiggy (FileWare) diskettes carry the Sony 12-byte tag: the image keeps it as one, valid bit included, and reports
+/// Sony tags as readable.
+TEST_F(SectorTagsFixture, TwiggyKeepsSonyTags)
+{
+    const char *kFilename = "test_sector_tags_twiggy.aif";
+    void       *ctx       = aaruf_create(kFilename, AppleFileWare, 512, 8, 0, 0, "deduplicate=false;compress=false",
+                                         reinterpret_cast<const uint8_t *>("gtest"), 5, 0, 0, false);
+    ASSERT_NE(ctx, nullptr);
+
+    uint8_t sector[524];
+
+    for(uint64_t i = 0; i < 8; i++)
+    {
+        memset(sector, static_cast<int>(i), 512);
+        // version 0, kind 1, file 0xBBBB, page i, next block with its valid bit, previous block
+        const uint8_t tag[12] = {0x00, 0x00, 0x00, 0x01,
+                                 0xBB, 0xBB, 0x00, static_cast<uint8_t>(i),
+                                 0x87, 0xFF, 0x07, static_cast<uint8_t>(i)};
+        memcpy(sector + 512, tag, 12);
+
+        if(i % 2 == 0)
+            ASSERT_EQ(aaruf_write_sector_long(ctx, i, false, sector, SectorStatusDumped, 524), AARUF_STATUS_OK) << i;
+        else
+        {
+            ASSERT_EQ(aaruf_write_sector(ctx, i, false, sector, SectorStatusDumped, 512), AARUF_STATUS_OK) << i;
+            ASSERT_EQ(aaruf_write_sector_tag(ctx, i, false, tag, 12, kSectorTagAppleSony), AARUF_STATUS_OK) << i;
+        }
+    }
+
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+
+    uint8_t tags[MaxSectorTag + 1];
+    size_t  tags_length = sizeof(tags);
+    ASSERT_EQ(aaruf_get_readable_sector_tags(ctx, tags, &tags_length), AARUF_STATUS_OK);
+    EXPECT_TRUE(tags[kSectorTagAppleSony]);
+    EXPECT_FALSE(tags[kSectorTagAppleProfile]);
+
+    for(uint64_t i = 0; i < 8; i++)
+    {
+        const uint8_t expected[12] = {0x00, 0x00, 0x00, 0x01,
+                                      0xBB, 0xBB, 0x00, static_cast<uint8_t>(i),
+                                      0x87, 0xFF, 0x07, static_cast<uint8_t>(i)};
+        uint8_t       tag[12];
+        uint32_t      length = sizeof(tag);
+        ASSERT_EQ(aaruf_read_sector_tag(ctx, i, false, tag, &length, kSectorTagAppleSony), AARUF_STATUS_OK) << i;
+        EXPECT_EQ(memcmp(tag, expected, 12), 0) << i;
+
+        uint8_t buffer[532];
+        uint8_t status = 0;
+        length         = sizeof(buffer);
+        ASSERT_EQ(aaruf_read_sector_long(ctx, i, false, buffer, &length, &status), AARUF_STATUS_OK) << i;
+        EXPECT_EQ(length, 524u) << i;
+        EXPECT_EQ(memcmp(buffer + 512, expected, 12), 0) << i;
+    }
+
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}
+
+/// A tag asked for in another format than the media's is converted: Sony tags of a ProFile or Widget, Profile tags of
+/// a Twiggy.
+TEST_F(SectorTagsFixture, AppleTagsConvertedOnRequest)
+{
+    const char *kFilename = "test_sector_tags_convert.aif";
+
+    for(const uint32_t media : {static_cast<uint32_t>(AppleProfile), static_cast<uint32_t>(AppleWidget)})
+    {
+        void *ctx = aaruf_create(kFilename, media, 512, 4, 0, 0, "deduplicate=false;compress=false",
+                                 reinterpret_cast<const uint8_t *>("gtest"), 5, 0, 0, false);
+        ASSERT_NE(ctx, nullptr);
+
+        uint8_t       data[512]   = {0};
+        // file 0x1234, page 5, first and last block of the file
+        const uint8_t profile[20] = {0x00, 0x00, 0x40, 0x00, 0x12, 0x34, 0x00, 0x00, 0x00, 0x00,
+                                     0x00, 0x00, 0x00, 0x05, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+        ASSERT_EQ(aaruf_write_sector(ctx, 2, false, data, SectorStatusDumped, 512), AARUF_STATUS_OK);
+        ASSERT_EQ(aaruf_write_sector_tag(ctx, 2, false, profile, 20, kSectorTagAppleProfile), AARUF_STATUS_OK);
+        ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+        ctx = aaruf_open(kFilename, false, nullptr);
+        ASSERT_NE(ctx, nullptr);
+
+        uint8_t  tag[20];
+        uint32_t length = 20;
+        ASSERT_EQ(aaruf_read_sector_tag(ctx, 2, false, tag, &length, kSectorTagAppleProfile), AARUF_STATUS_OK);
+        EXPECT_EQ(memcmp(tag, profile, 20), 0) << media;
+
+        const uint8_t sony[12] = {0x00, 0x00, 0x40, 0x00, 0x12, 0x34, 0x00, 0x05, 0x07, 0xFF, 0x07, 0xFF};
+        length                 = 12;
+        ASSERT_EQ(aaruf_read_sector_tag(ctx, 2, false, tag, &length, kSectorTagAppleSony), AARUF_STATUS_OK);
+        EXPECT_EQ(memcmp(tag, sony, 12), 0) << media;
+
+        EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+        remove(kFilename);
+    }
+
+    void *ctx = aaruf_create(kFilename, AppleFileWare, 512, 4, 0, 0, "deduplicate=false;compress=false",
+                             reinterpret_cast<const uint8_t *>("gtest"), 5, 0, 0, false);
+    ASSERT_NE(ctx, nullptr);
+
+    uint8_t       data[512] = {0};
+    const uint8_t sony[12]  = {0x00, 0x00, 0x40, 0x00, 0x12, 0x34, 0x00, 0x05, 0x07, 0xFF, 0x07, 0xFF};
+    ASSERT_EQ(aaruf_write_sector(ctx, 1, false, data, SectorStatusDumped, 512), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_write_sector_tag(ctx, 1, false, sony, 12, kSectorTagAppleSony), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+
+    const uint8_t profile[20] = {0x00, 0x00, 0x40, 0x00, 0x12, 0x34, 0x00, 0x00, 0x00, 0x00,
+                                 0x00, 0x00, 0x00, 0x05, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+    uint8_t       tag[20];
+    uint32_t      length = 20;
+    ASSERT_EQ(aaruf_read_sector_tag(ctx, 1, false, tag, &length, kSectorTagAppleProfile), AARUF_STATUS_OK);
+    EXPECT_EQ(memcmp(tag, profile, 20), 0);
+
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}
+
 /// MODE 2 subheaders can be written and read as sector tags, and are reported as readable.
 TEST_F(SectorTagsFixture, CdMode2Subheader)
 {

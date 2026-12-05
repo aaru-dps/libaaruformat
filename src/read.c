@@ -21,6 +21,7 @@
 
 #include <aaruformat.h>
 
+#include "aaruformat/structs/lisa_tag.h"
 #include "erasure_internal.h"
 #include "internal.h"
 #include "log.h"
@@ -2144,13 +2145,13 @@ AARU_EXPORT int32_t AARU_CALL aaruf_read_sector_long(void *context, const uint64
 
                     switch(ctx->image_info.MediaType)
                     {
-                        case AppleFileWare:
                         case AppleProfile:
                         case AppleWidget:
                             tag_length = 20;
                             break;
                         case AppleSonySS:
                         case AppleSonyDS:
+                        case AppleFileWare:
                             tag_length = 12;
                             break;
                         case PriamDataTower:
@@ -2224,6 +2225,25 @@ AARU_EXPORT int32_t AARU_CALL aaruf_read_sector_long(void *context, const uint64
             TRACE("Exiting aaruf_read_sector_long() = AARUF_ERROR_INCORRECT_MEDIA_TYPE");
             return AARUF_ERROR_INCORRECT_MEDIA_TYPE;
     }
+}
+
+/*
+ * Copies the Apple/Priam tag of a sector in the requested format: the image keeps the tags of an Apple media in its
+ * own format (Sony for Sony and Twiggy diskettes, Profile for ProFile and Widget disks, Priam for the DataTower) and
+ * converts them for a caller that asks for another one. Tags of other media are kept as written.
+ */
+static int read_apple_tag(const aaruformat_context *ctx, const uint64_t sector_address, uint8_t *buffer,
+                          const uint32_t length)
+{
+    const uint32_t native = apple_tag_size(ctx);
+
+    if(native == 0 || native == length)
+    {
+        memcpy(buffer, ctx->sector_subchannel + sector_address * length, length);
+        return 0;
+    }
+
+    return lisa_tag_convert(ctx->sector_subchannel + sector_address * native, native, buffer, length);
 }
 
 /**
@@ -2726,7 +2746,12 @@ AARU_EXPORT int32_t AARU_CALL aaruf_read_sector_tag(const void *context, const u
                 return AARUF_ERROR_SECTOR_TAG_NOT_PRESENT;
             }
 
-            memcpy(buffer, ctx->sector_subchannel + sector_address * 12, 12);
+            if(read_apple_tag(ctx, sector_address, buffer, 12) != 0)
+            {
+                FATAL("Could not convert the sector tag");
+                TRACE("Exiting aaruf_read_sector_tag() = AARUF_ERROR_INCORRECT_DATA_SIZE");
+                return AARUF_ERROR_INCORRECT_DATA_SIZE;
+            }
             TRACE("Exiting aaruf_read_sector_tag() = AARUF_STATUS_OK");
             return AARUF_STATUS_OK;
         case kSectorTagAppleProfile:
@@ -2753,7 +2778,12 @@ AARU_EXPORT int32_t AARU_CALL aaruf_read_sector_tag(const void *context, const u
                 return AARUF_ERROR_SECTOR_TAG_NOT_PRESENT;
             }
 
-            memcpy(buffer, ctx->sector_subchannel + sector_address * 20, 20);
+            if(read_apple_tag(ctx, sector_address, buffer, 20) != 0)
+            {
+                FATAL("Could not convert the sector tag");
+                TRACE("Exiting aaruf_read_sector_tag() = AARUF_ERROR_INCORRECT_DATA_SIZE");
+                return AARUF_ERROR_INCORRECT_DATA_SIZE;
+            }
             TRACE("Exiting aaruf_read_sector_tag() = AARUF_STATUS_OK");
             return AARUF_STATUS_OK;
         case kSectorTagPriamDataTower:
@@ -2780,7 +2810,12 @@ AARU_EXPORT int32_t AARU_CALL aaruf_read_sector_tag(const void *context, const u
                 return AARUF_ERROR_SECTOR_TAG_NOT_PRESENT;
             }
 
-            memcpy(buffer, ctx->sector_subchannel + sector_address * 24, 24);
+            if(read_apple_tag(ctx, sector_address, buffer, 24) != 0)
+            {
+                FATAL("Could not convert the sector tag");
+                TRACE("Exiting aaruf_read_sector_tag() = AARUF_ERROR_INCORRECT_DATA_SIZE");
+                return AARUF_ERROR_INCORRECT_DATA_SIZE;
+            }
             TRACE("Exiting aaruf_read_sector_tag() = AARUF_STATUS_OK");
             return AARUF_STATUS_OK;
         default:

@@ -22,6 +22,7 @@
 #include <stdlib.h>
 
 #include "aaruformat.h"
+#include "aaruformat/structs/lisa_tag.h"
 #include "erasure_internal.h"
 #include "internal.h"
 #include "log.h"
@@ -516,20 +517,44 @@ int32_t process_data_block(aaruformat_context *ctx, IndexEntry *entry)
             ctx->readableSectorTags[kSectorTagCdSubchannel] = true;
             break;
         case kDataTypeAppleProfileTag:
-            free(ctx->sector_subchannel);
-            ctx->sector_subchannel                          = data;
-            ctx->readableSectorTags[kSectorTagAppleProfile] = true;
-            break;
         case kDataTypeAppleSonyTag:
-            free(ctx->sector_subchannel);
-            ctx->sector_subchannel                       = data;
-            ctx->readableSectorTags[kSectorTagAppleSony] = true;
-            break;
         case kDataTypePriamDataTowerTag:
+        {
+            const uint32_t stored = entry->dataType == kDataTypeAppleSonyTag      ? 12
+                                    : entry->dataType == kDataTypeAppleProfileTag ? 20
+                                                                                  : 24;
+            uint32_t       native = apple_tag_size(ctx);
+
+            // Older images kept Twiggy (FileWare) tags as Profile tags: keep them in memory in the media's own
+            // format, which is the one written back.
+            if(native != 0 && native != stored)
+            {
+                const uint64_t count     = block_header.length / stored;
+                uint8_t       *converted = calloc(count, native);
+
+                if(converted == NULL)
+                {
+                    free(data);
+                    TRACE("Exiting process_data_block() = AARUF_ERROR_NOT_ENOUGH_MEMORY");
+                    return AARUF_ERROR_NOT_ENOUGH_MEMORY;
+                }
+
+                for(uint64_t i = 0; i < count; i++)
+                    lisa_tag_convert(data + i * stored, stored, converted + i * native, native);
+
+                free(data);
+                data = converted;
+            }
+            else
+                native = stored;
+
             free(ctx->sector_subchannel);
-            ctx->sector_subchannel                            = data;
-            ctx->readableSectorTags[kSectorTagPriamDataTower] = true;
+            ctx->sector_subchannel                                             = data;
+            ctx->readableSectorTags[native == 12   ? kSectorTagAppleSony
+                                    : native == 20 ? kSectorTagAppleProfile
+                                                   : kSectorTagPriamDataTower] = true;
             break;
+        }
         case kDataTypeCdSubHeader:
             free(ctx->mode2_subheaders);
             ctx->mode2_subheaders                          = data;

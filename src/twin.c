@@ -77,19 +77,23 @@ uint8_t twin_resolve_twin0_status(const aaruformat_context *ctx, const uint64_t 
     return group->twin0_status;
 }
 
-/** Size of the Apple/Priam tag carried by the media of the context, 0 if none. */
-static uint32_t twin_tag_size(const aaruformat_context *ctx)
+/**
+ * Size of the Apple/Priam tag carried by the media of the context, 0 if none: the Sony tag (12 bytes) of Sony and
+ * Twiggy (FileWare) diskettes, the Profile tag (20 bytes) of ProFile and Widget hard disks, the Priam tag (24 bytes)
+ * of the Priam DataTower. The image keeps the tags of every sector in that format.
+ */
+uint32_t apple_tag_size(const aaruformat_context *ctx)
 {
-    if(ctx->image_info.MetadataMediaType != BlockMedia) return 0;
-
+    // These media are all block media; the media type alone is enough, also while the image is being opened, before
+    // its metadata media type is known
     switch(ctx->image_info.MediaType)
     {
-        case AppleFileWare:
         case AppleProfile:
         case AppleWidget:
             return 20;
         case AppleSonySS:
         case AppleSonyDS:
+        case AppleFileWare:
             return 12;
         case PriamDataTower:
             return 24;
@@ -137,7 +141,7 @@ static uint32_t twin_component_size(const aaruformat_context *ctx, const int com
         case kTwinCompTitleKey:
             return 5;
         case kTwinCompTag:
-            return twin_tag_size(ctx);
+            return apple_tag_size(ctx);
         default:
             return 0;
     }
@@ -954,7 +958,7 @@ static uint16_t twin_component_data_type(const aaruformat_context *ctx, const in
         case kTwinCompTitleKey:
             return kDataTypeDvdTitleKeyDecrypted;
         case kTwinCompTag:
-            return twin_tag_data_type(twin_tag_size(ctx));
+            return twin_tag_data_type(apple_tag_size(ctx));
         default:
             return kDataTypeNone;
     }
@@ -1136,7 +1140,7 @@ static int32_t twin_parse_block(const aaruformat_context *ctx, const uint8_t *ra
         offsets[i] = position;
         position += descriptors[i].size;
 
-        if(map[i] == kTwinCompTag && descriptors[i].size != twin_tag_size(ctx)) map[i] = -1;
+        if(map[i] == kTwinCompTag && descriptors[i].size != apple_tag_size(ctx)) map[i] = -1;
     }
 
     if(position > header.recordSize || map[0] != kTwinCompData)
