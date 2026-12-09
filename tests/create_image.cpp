@@ -1826,6 +1826,32 @@ TEST(CreateImageChecksums, LongCdSectorsKeepChecksums)
     remove(kFilename);
 }
 
+/// The user sector count does not include negative nor overflow sectors, while writing and after reopening.
+TEST(CreateImageSectorCount, UserSectorsExcludeNegativeAndOverflow)
+{
+    const char *kFilename = "test_user_sectors.aif";
+    void       *ctx       = aaruf_create(kFilename, 1, 512, 100, 15, 7, "deduplicate=false;compress=false",
+                                         reinterpret_cast<const uint8_t *>("gtest"), 5, 0, 0, false);
+    ASSERT_NE(ctx, nullptr);
+
+    uint64_t sectors = 0;
+    ASSERT_EQ(aaruf_get_user_sectors(ctx, &sectors), AARUF_STATUS_OK);
+    EXPECT_EQ(sectors, 100U);
+
+    uint8_t sector[512];
+    memset(sector, 0x5A, sizeof(sector));
+    ASSERT_EQ(aaruf_write_sector(ctx, 0, false, sector, SectorStatusDumped, sizeof(sector)), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+    sectors = 0;
+    ASSERT_EQ(aaruf_get_user_sectors(ctx, &sectors), AARUF_STATUS_OK);
+    EXPECT_EQ(sectors, 100U);
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}
+
 /*
  * Sectors are not limited to 64 KiB. Variable-sized tape blocks larger than that (QIC-150 dumps reach 256 KiB) must
  * read back correctly, both while the image is being written and after reopening it, and the header must record the

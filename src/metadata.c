@@ -1381,7 +1381,7 @@ AARU_EXPORT int32_t AARU_CALL aaruf_get_drive_firmware_revision(const void *cont
  *         - The context is valid and properly initialized
  *         - The context magic number matches AARU_MAGIC
  *         - The sectors parameter is successfully populated with the user sector count
- *         - The value is taken from ctx->user_data_ddt_header.blocks
+ *         - The value is the number of user sectors, without negative and overflow sectors
  *         - For block devices: sectors typically equals the total capacity in sectors
  *         - For optical media: sectors represents the user data area excluding lead-in/lead-out
  *         - For tape media: sectors may represent the total block count across all files
@@ -1410,7 +1410,7 @@ AARU_EXPORT int32_t AARU_CALL aaruf_get_drive_firmware_revision(const void *cont
  *         overflow sectors are typically not used for tape.
  *
  * @note DDT Header Source:
- *       - The value is retrieved from ctx->user_data_ddt_header.blocks
+ *       - The value is retrieved from ctx->image_info.Sectors
  *       - The DDT (Deduplication and Data Table) header tracks sector allocation
  *       - This field is populated during image creation with aaruf_create()
  *       - The value is fixed for read-only images opened with aaruf_open()
@@ -1453,7 +1453,8 @@ AARU_EXPORT int32_t AARU_CALL aaruf_get_user_sectors(const void *context, uint64
         return AARUF_ERROR_NOT_AARUFORMAT;
     }
 
-    *sectors = ctx->user_data_ddt_header.blocks;
+    // The DDT header counts negative and overflow sectors too, and does not exist in version 1 images
+    *sectors = ctx->image_info.Sectors;
 
     TRACE("Exiting aaruf_get_user_sectors(%p, %llu) = AARUF_STATUS_OK", context, *sectors);
     return AARUF_STATUS_OK;
