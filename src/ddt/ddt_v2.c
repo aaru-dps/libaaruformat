@@ -2086,9 +2086,11 @@ bool set_ddt_tape(aaruformat_context *ctx, uint64_t sector_address, const uint64
             TRACE("Exiting set_ddt_tape() = false");
             return false;
         }
-
-        *ddt_entry |= (uint64_t)sector_status << 60;
     }
+
+    // Sector status can be different from previous deduplicated sector
+    *ddt_entry &= 0x0FFFFFFFFFFFFFFF;
+    *ddt_entry |= (uint64_t)sector_status << 60;
 
     // Create DDT hash entry
     TapeDdtHashEntry *new_entry = calloc(1, sizeof(TapeDdtHashEntry));

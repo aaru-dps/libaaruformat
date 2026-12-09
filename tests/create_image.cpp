@@ -1852,6 +1852,39 @@ TEST(CreateImageSectorCount, UserSectorsExcludeNegativeAndOverflow)
     remove(kFilename);
 }
 
+/// A tape block with the same data as an earlier one is deduplicated, but keeps its own status.
+TEST(CreateImageTape, DeduplicatedBlockKeepsItsStatus)
+{
+    const char *kFilename = "test_tape_dedup_status.aif";
+    void       *ctx       = aaruf_create(kFilename, 6 /* UnknownTape */, 512, 4, 0, 0, "deduplicate=true;compress=false",
+                                         reinterpret_cast<const uint8_t *>("gtest"), 5, 0, 0, true);
+    ASSERT_NE(ctx, nullptr);
+
+    uint8_t block[512];
+    memset(block, 0xA5, sizeof(block));
+    ASSERT_EQ(aaruf_write_sector(ctx, 0, false, block, SectorStatusDumped, sizeof(block)), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_write_sector(ctx, 1, false, block, SectorStatusErrored, sizeof(block)), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_write_sector(ctx, 2, false, block, SectorStatusDumped, sizeof(block)), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+
+    const uint8_t expected[] = {SectorStatusDumped, SectorStatusErrored, SectorStatusDumped};
+    for(uint64_t i = 0; i < 3; i++)
+    {
+        uint8_t  read_back[512];
+        uint32_t length = sizeof(read_back);
+        uint8_t  status = 0xFF;
+        ASSERT_EQ(aaruf_read_sector(ctx, i, false, read_back, &length, &status), AARUF_STATUS_OK) << i;
+        EXPECT_EQ(status, expected[i]) << "Block " << i;
+        EXPECT_EQ(memcmp(read_back, block, sizeof(block)), 0) << "Block " << i;
+    }
+
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}
+
 /*
  * Sectors are not limited to 64 KiB. Variable-sized tape blocks larger than that (QIC-150 dumps reach 256 KiB) must
  * read back correctly, both while the image is being written and after reopening it, and the header must record the
