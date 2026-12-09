@@ -271,7 +271,6 @@ int32_t verify_index_v1(aaruformat_context *ctx)
     }
 
     TRACE("Index at %llu contains %d entries.", ctx->header.indexOffset, index_header.entries);
-    fprintf(stderr, "Index at %llu contains %d entries.", ctx->header.indexOffset, index_header.entries);
 
     index_entries = malloc(sizeof(IndexEntry) * index_header.entries);
 
