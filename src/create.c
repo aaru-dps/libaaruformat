@@ -62,12 +62,6 @@ static void cleanup_failed_create(aaruformat_context *ctx)
         ctx->user_data_ddt2 = NULL;
     }
 
-    if(ctx->spamsum_context != NULL)
-    {
-        aaruf_spamsum_free(ctx->spamsum_context);
-        ctx->spamsum_context = NULL;
-    }
-
     if(ctx->blake3_context != NULL)
     {
         free(ctx->blake3_context);
@@ -182,7 +176,6 @@ static void cleanup_failed_create(aaruformat_context *ctx)
  *                - "md5=true|false": Calculate MD5 checksum during write
  *                - "sha1=true|false": Calculate SHA-1 checksum during write
  *                - "sha256=true|false": Calculate SHA-256 checksum during write
- *                - "spamsum=true|false": Calculate SpamSum fuzzy hash during write
  *                - "blake3=true|false": Calculate BLAKE3 checksum during write
  *                - "block_alignment=N": Block alignment shift value (default varies)
  *                - "data_shift=N": Data shift value for DDT granularity
@@ -267,7 +260,7 @@ static void cleanup_failed_create(aaruformat_context *ctx)
  *       - Compression and checksums can be enabled independently via options
  *
  * @note Checksum Initialization:
- *       - MD5, SHA-1, SHA-256, SpamSum, and BLAKE3 can be calculated during write
+ *       - MD5, SHA-1, SHA-256 and BLAKE3 can be calculated during write
  *       - Checksum contexts are initialized only if requested in options
  *       - Checksums are computed incrementally as sectors/blocks are written
  *       - Final checksums are stored in checksum block during image finalization
@@ -589,11 +582,6 @@ AARU_EXPORT void *AARU_CALL aaruf_create(const char *filepath, const uint32_t me
     {
         ctx->calculating_sha256 = true;
         aaruf_sha256_init(&ctx->sha256_context);
-    }
-    if(parsed_options.spamsum)
-    {
-        ctx->calculating_spamsum = true;
-        ctx->spamsum_context     = aaruf_spamsum_init();
     }
     if(parsed_options.blake3)
     {

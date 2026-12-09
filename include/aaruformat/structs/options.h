@@ -40,14 +40,13 @@
  *    sha1=true|false              Generate SHA-1 checksum.
  *    sha256=true|false            Generate SHA-256 checksum.
  *    blake3=true|false            Generate BLAKE3 checksum (may require build-time support; ignored if unsupported).
- *    spamsum=true|false           Generate SpamSum fuzzy hash.
  *    zstd=true|false              Use Zstandard instead of LZMA for data blocks.
  *    zstd_level=<n>               Zstandard compression level (1-22).
  *    threads=<n>                  Compression worker threads (>= 1). zstd: nbWorkers; LZMA: clamped to [1, 2].
  *
  *  Defaults (when option string NULL or key omitted):
  *    compress=true, deduplicate=true, dictionary=33554432, table_shift=9, data_shift=12,
- *    block_alignment=9, md5=false, sha1=false, sha256=false, blake3=false, spamsum=false.
+ *    block_alignment=9, md5=false, sha1=false, sha256=false, blake3=false.
  *
  *  Validation / normalization done in parse_options():
  *   - Zero / missing dictionary resets to default 33554432.
@@ -229,7 +228,6 @@ typedef struct
     bool     sha1;             ///< Generate SHA-1 checksum (ChecksumAlgorithm::Sha1) when finalizing image.
     bool     sha256;           ///< Generate SHA-256 checksum (ChecksumAlgorithm::Sha256) when finalizing image.
     bool     blake3;           ///< Generate BLAKE3 checksum if supported (not stored if algorithm unavailable).
-    bool     spamsum;          ///< Generate SpamSum fuzzy hash (ChecksumAlgorithm::SpamSum) if enabled.
     bool     zstd;             ///< Use Zstandard instead of LZMA for data blocks. Default: false.
     int      zstd_level;       ///< Zstandard compression level (1-22). Default: 19.
     int      num_threads;      ///< Number of compression worker threads. Default: 1 (single-threaded).

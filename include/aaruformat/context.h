@@ -26,7 +26,6 @@
 #include "md5.h"
 #include "sha1.h"
 #include "sha256.h"
-#include "spamsum.h"
 #include "structs.h"
 #include "structs/flux.h"
 #include "utarray.h"
@@ -99,8 +98,7 @@ typedef struct CdEccContext
 /** \struct Checksums
  *  \brief Collected whole‑image checksums / hashes present in a checksum block.
  *
- *  Only hash arrays with corresponding has* flags set contain valid data. spamsum is a dynamically allocated
- *  NUL‑terminated buffer (original SpamSum signature bytes followed by appended '\0').
+ *  Only hash arrays with corresponding has* flags set contain valid data.
  */
 typedef struct Checksums
 {
@@ -108,12 +106,10 @@ typedef struct Checksums
     bool     hasSha1;                       ///< True if sha1[] buffer populated.
     bool     hasSha256;                     ///< True if sha256[] buffer populated.
     bool     hasBlake3;                     ///< True if blake3[] buffer populated.
-    bool     hasSpamSum;                    ///< True if spamsum pointer allocated and signature read.
     uint8_t  md5[MD5_DIGEST_LENGTH];        ///< MD5 digest (16 bytes).
     uint8_t  sha1[SHA1_DIGEST_LENGTH];      ///< SHA-1 digest (20 bytes).
     uint8_t  sha256[SHA256_DIGEST_LENGTH];  ///< SHA-256 digest (32 bytes).
     uint8_t  blake3[BLAKE3_OUT_LEN];        ///< BLAKE3 digest (32 bytes).
-    uint8_t *spamsum;                       ///< SpamSum fuzzy hash (ASCII), allocated length+1 with trailing 0.
 } Checksums;
 
 /** \struct mediaTagEntry
@@ -342,7 +338,6 @@ typedef struct aaruformat_context
     mediaTagEntry *mediaTags;           ///< Hash table of extra media tags (uthash root).
 
     /* Checksums */
-    spamsum_ctx   *spamsum_context;      ///< Opaque SpamSum context for streaming updates
     blake3_hasher *blake3_context;       ///< Opaque BLAKE3 context for streaming updates
     Checksums      checksums;            ///< Whole-image checksums discovered.
     md5_ctx        md5_context;          ///< Opaque MD5 context for streaming updates
@@ -351,7 +346,6 @@ typedef struct aaruformat_context
     bool           calculating_md5;      ///< True if whole-image MD5 being calculated on-the-fly.
     bool           calculating_sha1;     ///< True if whole-image SHA-1 being calculated on-the-fly.
     bool           calculating_sha256;   ///< True if whole-image SHA-256 being calculated on-the-fly.
-    bool           calculating_spamsum;  ///< True if whole-image SpamSum being calculated on-the-fly.
     bool           calculating_blake3;   ///< True if whole-image BLAKE3 being calculated on-the-fly.
 
     /* Write path */

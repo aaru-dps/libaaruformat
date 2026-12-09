@@ -204,7 +204,6 @@ typedef enum
     Md5     = 1,  ///< MD5 hash.
     Sha1    = 2,  ///< SHA-1 hash.
     Sha256  = 3,  ///< SHA-256 hash.
-    SpamSum = 4,  ///< SpamSum (context-triggered piecewise hash).
     Blake3  = 5,  ///< BLAKE3 hash.
 } ChecksumAlgorithm;
 

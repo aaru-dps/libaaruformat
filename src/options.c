@@ -59,7 +59,6 @@ aaru_options parse_options(const char *options, bool *table_shift_found)
                            .sha1            = false,
                            .sha256          = false,
                            .blake3          = false,
-                           .spamsum         = false,
                            .zstd            = false,
                            .zstd_level      = 19,
                            .num_threads     = 1};
@@ -67,10 +66,10 @@ aaru_options parse_options(const char *options, bool *table_shift_found)
     if(options == NULL)
     {
         TRACE("Exiting parse_options() = {compress: %d, deduplicate: %d, dictionary: %u, table_shift: %d, "
-              "data_shift: %u, block_alignment: %u, md5: %d, sha1: %d, sha256: %d, blake3: %d, spamsum: %d, "
+              "data_shift: %u, block_alignment: %u, md5: %d, sha1: %d, sha256: %d, blake3: %d, "
               "zstd: %d, zstd_level: %d, num_threads: %d}",
               parsed.compress, parsed.deduplicate, parsed.dictionary, parsed.table_shift, parsed.data_shift,
-              parsed.block_alignment, parsed.md5, parsed.sha1, parsed.sha256, parsed.blake3, parsed.spamsum,
+              parsed.block_alignment, parsed.md5, parsed.sha1, parsed.sha256, parsed.blake3,
               parsed.zstd, parsed.zstd_level, parsed.num_threads);
         return parsed;
     }
@@ -146,8 +145,6 @@ aaru_options parse_options(const char *options, bool *table_shift_found)
                 parsed.sha256 = bval;
             else if(strncmp(key, "blake3", 6) == 0)
                 parsed.blake3 = bval;
-            else if(strncmp(key, "spamsum", 7) == 0)
-                parsed.spamsum = bval;
             else if(strncmp(key, "zstd_level", 10) == 0)
             {
                 parsed.zstd_level = (int)strtol(value, NULL, 10);
@@ -166,10 +163,10 @@ aaru_options parse_options(const char *options, bool *table_shift_found)
     }
 
     TRACE("Exiting parse_options() = {compress: %d, deduplicate: %d, dictionary: %u, table_shift: %d, "
-          "data_shift: %u, block_alignment: %u, md5: %d, sha1: %d, sha256: %d, blake3: %d, spamsum: %d, "
+          "data_shift: %u, block_alignment: %u, md5: %d, sha1: %d, sha256: %d, blake3: %d, "
           "zstd: %d, zstd_level: %d, num_threads: %d}",
           parsed.compress, parsed.deduplicate, parsed.dictionary, parsed.table_shift, parsed.data_shift,
-          parsed.block_alignment, parsed.md5, parsed.sha1, parsed.sha256, parsed.blake3, parsed.spamsum,
+          parsed.block_alignment, parsed.md5, parsed.sha1, parsed.sha256, parsed.blake3,
           parsed.zstd, parsed.zstd_level, parsed.num_threads);
     return parsed;
 }

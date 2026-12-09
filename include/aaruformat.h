@@ -31,7 +31,6 @@
 #include "aaruformat/errors.h"
 #include "aaruformat/lru.h"
 #include "aaruformat/simd.h"
-#include "aaruformat/spamsum.h"
 #include "aaruformat/structs.h"
 
 #endif  // LIBAARUFORMAT_AARUFORMAT_H

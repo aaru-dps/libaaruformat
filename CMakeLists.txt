@@ -249,8 +249,6 @@ add_library(aaruformat
             src/crc64/crc64_vmull.c
             src/crc64/arm_vmull.c
             src/crc64/arm_vmull.h
-            src/checksum/spamsum.c
-            include/aaruformat/spamsum.h
             include/aaruformat/flac.h
             src/compression/flac.c
             src/compression/lzma.c

@@ -32,7 +32,7 @@
 /**
  * @brief Processes a checksum block from the image stream.
  *
- * Reads a checksum block, parses its entries, and stores the checksums (MD5, SHA1, SHA256, SpamSum) in the context.
+ * Reads a checksum block, parses its entries, and stores the checksums (MD5, SHA1, SHA256, BLAKE3) in the context.
  *
  * @param ctx Pointer to the aaruformat context.
  * @param entry Pointer to the index entry describing the checksum block.
@@ -157,23 +157,6 @@ void process_checksum_block(aaruformat_context *ctx, const IndexEntry *entry)
                 TRACE("Found SHA256 checksum");
                 memcpy(ctx->checksums.sha256, &data[payload_pos], SHA256_DIGEST_LENGTH);
                 ctx->checksums.hasSha256 = true;
-                break;
-            case SpamSum:
-                TRACE("Found SpamSum checksum of size %u", checksum_entry->length);
-                free(ctx->checksums.spamsum);
-                ctx->checksums.spamsum = NULL;
-
-                ctx->checksums.spamsum = malloc(checksum_entry->length + 1);
-
-                if(ctx->checksums.spamsum == NULL)
-                {
-                    FATAL("Could not allocate memory for SpamSum digest");
-                    break;
-                }
-
-                memcpy(ctx->checksums.spamsum, &data[payload_pos], checksum_entry->length);
-                ctx->checksums.spamsum[checksum_entry->length] = '\0';
-                ctx->checksums.hasSpamSum                      = true;
                 break;
             default:
                 TRACE("Unknown checksum type %u, skipping", checksum_entry->type);

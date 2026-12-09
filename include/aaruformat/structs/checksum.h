@@ -54,7 +54,6 @@
  *  - Md5: 16 bytes
  *  - Sha1: 20 bytes
  *  - Sha256: 32 bytes
- *  - SpamSum: variable length ASCII, NOT null-terminated on disk (a terminating '\0' may be appended in memory).
  *
  * \warning The structures are packed; never rely on host compiler default padding or directly casting from a buffer
  *          without ensuring correct endianness if porting to big-endian systems (current implementation assumes LE).
@@ -81,7 +80,7 @@ typedef struct ChecksumHeader
  * \struct ChecksumEntry
  * \brief Per-checksum metadata immediately followed by the digest / signature bytes.
  *
- * For fixed-length algorithms the \ref length MUST match the known digest size. For SpamSum it is variable.
+ * For fixed-length algorithms the \ref length MUST match the known digest size.
  * The bytes immediately following this structure (not null-terminated) constitute the digest and are exactly
  * \ref length bytes long.
  *

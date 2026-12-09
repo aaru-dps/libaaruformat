@@ -31,7 +31,6 @@ libaaruformat/
 │       ├── endian.h   # Byte-order helpers
 │       ├── simd.h     # SIMD feature detection
 │       ├── crc64.h    # CRC64 API
-│       ├── spamsum.h  # SpamSum API
 │       ├── flac.h     # FLAC helpers
 │       ├── lru.h      # LRU cache API
 │       ├── hash_map.h # Hash map for deduplication
@@ -39,7 +38,7 @@ libaaruformat/
 ├── src/               # Source files
 │   ├── blocks/        # Block-level read/write (data, metadata, optical,
 │   │                  #   dump, checksum, tape, flux)
-│   ├── checksum/      # Checksum implementations (MD5, SHA1, SHA256, SpamSum,
+│   ├── checksum/      # Checksum implementations (MD5, SHA1, SHA256,
 │   │                  #   ECC CD, SIMD detection)
 │   ├── compression/   # Compression (LZMA, FLAC, Zstd, CST)
 │   ├── crc64/         # CRC64 with SIMD (CLMUL on x86, VMULL on ARM)
@@ -166,7 +165,6 @@ The `aaruformatContext` structure (in `include/aaruformat/context.h`) holds all 
 
 ### Checksums
 - MD5, SHA1, SHA256 for data integrity
-- SpamSum for fuzzy hashing
 - BLAKE3 for fast hashing during write operations
 - CRC64 with SIMD acceleration (CLMUL on x86, VMULL on ARM)
 
@@ -193,7 +191,6 @@ per-sector slots, plus `ctx->twin_write_*` / `ctx->twin_read_*` data overrides h
 
 Tests are in the `tests/` directory using Google Test framework:
 - `crc64.cpp` - CRC64 implementation tests
-- `spamsum.cpp` - SpamSum hash tests
 - `open_image.cpp` - Image opening tests
 - `create_image.cpp` - Image creation tests
 - `verify_image.cpp` - Image verification tests

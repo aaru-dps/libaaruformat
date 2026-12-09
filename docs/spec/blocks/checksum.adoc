@@ -101,7 +101,7 @@ typedef struct ChecksumEntry
 
 |SpamSum
 |4
-|SpamSum
+|SpamSum, of variable length. Deprecated: it is limited to media of 192 GiB and is no longer written. It can be present in older images, and readers can skip it.
 
 |Blake3
 |5

@@ -110,7 +110,7 @@ PS3 disc sectors are 2048 bytes, which is an exact multiple of the AES block siz
 
 When converting a PS3 disc image to AaruFormat, the following processing occurs for each sector:
 
-. **Checksum on ciphertext**: Integrity checksums (MD5, SHA-1, SHA-256, SpamSum, BLAKE3) are computed on the *encrypted* sector data as read from the source.
+. **Checksum on ciphertext**: Integrity checksums (MD5, SHA-1, SHA-256, BLAKE3) are computed on the *encrypted* sector data as read from the source.
 This ensures the checksums match the original disc content.
 
 . **Determine encryption status**: The sector address is checked against the plaintext region map.

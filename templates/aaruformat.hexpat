@@ -804,7 +804,8 @@ enum ChecksumAlgorithm : u8
     Md5     = 1,
     Sha1    = 2,
     Sha256  = 3,
-    SpamSum = 4
+    SpamSum = 4,
+    Blake3  = 5
 };
 
 using Index;

@@ -26,7 +26,6 @@
 #include "sha1.h"
 #include "sha256.h"
 #include "simd.h"
-#include "spamsum.h"
 #include "structs/optical.h"
 #include "structs/twin.h"
 
@@ -266,15 +265,7 @@ AARU_EXPORT int32_t AARU_CALL aaruf_get_dpm(const void *context, uint8_t *buffer
 AARU_EXPORT int32_t AARU_CALL aaruf_set_dpm(void *context, const uint8_t *data, size_t length);
 AARU_EXPORT int32_t AARU_CALL aaruf_clear_dpm(void *context);
 
-AARU_EXPORT spamsum_ctx *AARU_CALL aaruf_spamsum_init(void);
-AARU_EXPORT int AARU_CALL          aaruf_spamsum_update(spamsum_ctx *ctx, const uint8_t *data, uint32_t len);
-AARU_EXPORT int AARU_CALL          aaruf_spamsum_final(spamsum_ctx *ctx, uint8_t *result);
-AARU_EXPORT void AARU_CALL         aaruf_spamsum_free(spamsum_ctx *ctx);
 
-AARU_LOCAL void fuzzy_engine_step(spamsum_ctx *ctx, uint8_t c);
-AARU_LOCAL void roll_hash(spamsum_ctx *ctx, uint8_t c);
-AARU_LOCAL void fuzzy_try_reduce_blockhash(spamsum_ctx *ctx);
-AARU_LOCAL void fuzzy_try_fork_blockhash(spamsum_ctx *ctx);
 
 AARU_EXPORT size_t AARU_CALL aaruf_flac_decode_redbook_buffer(uint8_t *dst_buffer, size_t dst_size,
                                                               const uint8_t *src_buffer, size_t src_size);

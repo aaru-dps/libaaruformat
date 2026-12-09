@@ -211,8 +211,6 @@ AARU_EXPORT int AARU_CALL aaruf_close(void *context)
     aaruf_ecc_cd_free(ctx->ecc_cd_context);
     ctx->ecc_cd_context = NULL;
 
-    free(ctx->checksums.spamsum);
-    ctx->checksums.spamsum = NULL;
 
     // Free PS3 encryption context
     if(ctx->ps3_disc_key != NULL)

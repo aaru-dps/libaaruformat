@@ -30,7 +30,7 @@ Key design goals of the format include:
   allowing random access without decompressing the entire image.
 - **Deduplication**: a Deduplication Table (DDT) maps each sector to a content-addressed block via
   xxHash, so identical sectors across the image are stored only once.
-- **Integrity**: every block carries a CRC64 checksum. Hashes (MD5, SHA1, SHA256, SpamSum, BLAKE3)
+- **Integrity**: every block carries a CRC64 checksum. Hashes (MD5, SHA1, SHA256, BLAKE3)
   are computed during writing and stored in the image.
 - **Resilience**: optional Reed-Solomon erasure coding protects data blocks, deduplication tables,
   metadata, and the index against corruption, with transparent recovery on read.
@@ -66,7 +66,7 @@ licensed under the LGPL-2.1.
 - Claunia Subchannel Transform (for CD subchannel data)
 
 ### Checksums & Hashing
-- Hashing while writing: MD5, SHA1, SHA256, SpamSum, BLAKE3
+- Hashing while writing: MD5, SHA1, SHA256, BLAKE3
 - CRC64 with SIMD acceleration (CLMUL on x86, VMULL on ARM)
 - ECC CD checksums
 

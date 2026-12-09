@@ -945,7 +945,7 @@ int info(const char *path)
 
     // Checksums Section
     bool hasChecksums =
-        ctx->checksums.hasMd5 || ctx->checksums.hasSha1 || ctx->checksums.hasSha256 || ctx->checksums.hasSpamSum;
+        ctx->checksums.hasMd5 || ctx->checksums.hasSha1 || ctx->checksums.hasSha256;
 
     if(hasChecksums)
     {
@@ -972,7 +972,6 @@ int info(const char *path)
             free(strBuffer);
         }
 
-        if(ctx->checksums.hasSpamSum) print_field("SpamSum:", (char *)ctx->checksums.spamsum, 20);
 
         draw_box_bottom(COLOR_HEADER);
     }

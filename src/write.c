@@ -48,18 +48,14 @@
  */
 static void drop_loaded_checksums(aaruformat_context *ctx)
 {
-    if(!ctx->checksums.hasMd5 && !ctx->checksums.hasSha1 && !ctx->checksums.hasSha256 && !ctx->checksums.hasSpamSum &&
+    if(!ctx->checksums.hasMd5 && !ctx->checksums.hasSha1 && !ctx->checksums.hasSha256 &&
        !ctx->checksums.hasBlake3)
         return;
 
     ctx->checksums.hasMd5     = false;
     ctx->checksums.hasSha1    = false;
     ctx->checksums.hasSha256  = false;
-    ctx->checksums.hasSpamSum = false;
     ctx->checksums.hasBlake3  = false;
-
-    free(ctx->checksums.spamsum);
-    ctx->checksums.spamsum = NULL;
 
     if(ctx->index_entries == NULL) return;
 
@@ -289,7 +285,6 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector(void *context, uint64_t sector_
             if(ctx->calculating_md5) ctx->calculating_md5 = false;
             if(ctx->calculating_sha1) ctx->calculating_sha1 = false;
             if(ctx->calculating_sha256) ctx->calculating_sha256 = false;
-            if(ctx->calculating_spamsum) ctx->calculating_spamsum = false;
             if(ctx->calculating_blake3) ctx->calculating_blake3 = false;
         }
         // Negative sectors are not part of the checksums, so they do not take part in rewind detection either
@@ -309,8 +304,6 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector(void *context, uint64_t sector_
                 if(ctx->calculating_sha1) ctx->calculating_sha1 = false;
                 // Disable SHA256 calculation
                 if(ctx->calculating_sha256) ctx->calculating_sha256 = false;
-                // Disable SpamSum calculation
-                if(ctx->calculating_spamsum) ctx->calculating_spamsum = false;
                 // Disable BLAKE3 calculation
                 if(ctx->calculating_blake3) ctx->calculating_blake3 = false;
             }
@@ -331,17 +324,13 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector(void *context, uint64_t sector_
     if(ctx->calculating_sha256 && !negative && sector_address < ctx->image_info.Sectors && !ctx->writing_long &&
        !ctx->twin_write_active)
         aaruf_sha256_update(&ctx->sha256_context, data, length);
-    // Calculate SpamSum on-the-fly if requested and sector is within user sectors (not negative or overflow)
-    if(ctx->calculating_spamsum && !negative && sector_address < ctx->image_info.Sectors && !ctx->writing_long &&
-       !ctx->twin_write_active)
-        aaruf_spamsum_update(ctx->spamsum_context, data, length);
     // Calculate BLAKE3 on-the-fly if requested and sector is within user sectors (not negative or overflow)
     if(ctx->calculating_blake3 && !negative && sector_address < ctx->image_info.Sectors && !ctx->writing_long &&
        !ctx->twin_write_active)
         blake3_hasher_update(ctx->blake3_context, data, length);
 
     // Mark checksum block as dirty if any checksums are being calculated
-    if((ctx->calculating_md5 || ctx->calculating_sha1 || ctx->calculating_sha256 || ctx->calculating_spamsum ||
+    if((ctx->calculating_md5 || ctx->calculating_sha1 || ctx->calculating_sha256 ||
         ctx->calculating_blake3) &&
        !negative && sector_address < ctx->image_info.Sectors && !ctx->writing_long && !ctx->twin_write_active)
         ctx->dirty_checksum_block = true;
@@ -688,7 +677,7 @@ AARU_EXPORT int32_t AARU_CALL aaruf_set_compression(void *context, const bool en
  * 1. **Context and Parameter Validation**: Verifies context magic, write permissions, and sector bounds
  * 2. **Track Resolution**: Locates track entry covering the sector address to determine track type
  * 3. **Rewind Detection**: Detects out-of-order writing and disables hash calculations to maintain integrity
- * 4. **Hash Updates**: Updates MD5, SHA1, SHA256, SpamSum, and BLAKE3 contexts for user-range sectors
+ * 4. **Hash Updates**: Updates MD5, SHA1, SHA256 and BLAKE3 contexts for user-range sectors
  * 5. **Structure Parsing**: Splits raw sector into prefix, user data, and suffix components
  * 6. **Validation**: Checks sync patterns, timing fields, EDC/ECC correctness, and format compliance
  * 7. **Metadata Storage**: Stores anomalous or non-standard components in dedicated buffers
@@ -730,7 +719,7 @@ AARU_EXPORT int32_t AARU_CALL aaruf_set_compression(void *context, const bool en
  * - Hashes computed on complete raw sector data (all 2352 bytes for optical, full tag+data for block)
  * - Only performed for sectors in user address range (not negative or overflow regions)
  * - Permanently disabled upon rewind detection to prevent corrupted streaming digests
- * - Supports MD5, SHA1, SHA256, SpamSum, and BLAKE3 simultaneously when enabled
+ * - Supports MD5, SHA1, SHA256 and BLAKE3 simultaneously when enabled
  *
  * **Error Recovery and Validation:**
  * - Sync pattern validation for optical sectors (CD standard 12-byte sync)
@@ -1022,8 +1011,6 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector_long(void *context, uint64_t se
                         if(ctx->calculating_sha1) ctx->calculating_sha1 = false;
                         // Disable SHA256 calculation
                         if(ctx->calculating_sha256) ctx->calculating_sha256 = false;
-                        // Disable SpamSum calculation
-                        if(ctx->calculating_spamsum) ctx->calculating_spamsum = false;
                         // Disable BLAKE3 calculation
                         if(ctx->calculating_blake3) ctx->calculating_blake3 = false;
                     }
@@ -1044,10 +1031,6 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector_long(void *context, uint64_t se
             if(ctx->calculating_sha256 && !negative && sector_address < ctx->image_info.Sectors &&
                !ctx->twin_write_active)
                 aaruf_sha256_update(&ctx->sha256_context, data, length);
-            // Calculate SpamSum on-the-fly if requested and sector is within user sectors (not negative or overflow)
-            if(ctx->calculating_spamsum && !negative && sector_address < ctx->image_info.Sectors &&
-               !ctx->twin_write_active)
-                aaruf_spamsum_update(ctx->spamsum_context, data, length);
             // Calculate BLAKE3 on-the-fly if requested and sector is within user sectors (not negative or overflow)
             if(ctx->calculating_blake3 && !negative && sector_address < ctx->image_info.Sectors &&
                !ctx->twin_write_active)

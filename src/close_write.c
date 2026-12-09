@@ -544,15 +544,13 @@ static int32_t write_tape_ddt(aaruformat_context *ctx)
 /**
  * @brief Finalize any active checksum calculations and append a checksum block.
  *
- * This routine completes pending hash contexts (MD5, SHA-1, SHA-256, SpamSum, BLAKE3), marks the
+ * This routine completes pending hash contexts (MD5, SHA-1, SHA-256, BLAKE3), marks the
  * presence flags in ctx->checksums, and if at least one checksum exists writes a ChecksumBlock at
  * the end of the image (block-aligned). Individual ChecksumEntry records are serialized for each
  * available algorithm and the block is indexed. Feature flags (e.g. AARU_FEATURE_RW_BLAKE3) are
  * updated if required.
  *
- * Memory ownership: for SpamSum a buffer is allocated here if a digest was being computed and is
- * subsequently written without being freed inside this function (it will be freed during close).
- * The BLAKE3 context is freed after finalization.
+ * Memory ownership: the BLAKE3 context is freed after finalization.
  *
  * @param ctx Pointer to an initialized aaruformatContext in write mode.
  * @internal
@@ -578,13 +576,6 @@ static void write_checksum_block(aaruformat_context *ctx)
         ctx->checksums.hasSha256 = true;
         aaruf_sha256_final(&ctx->sha256_context, ctx->checksums.sha256);
     }
-    if(ctx->calculating_spamsum)
-    {
-        ctx->checksums.hasSpamSum = true;
-        ctx->checksums.spamsum    = calloc(1, FUZZY_MAX_RESULT);
-        aaruf_spamsum_final(ctx->spamsum_context, ctx->checksums.spamsum);
-        aaruf_spamsum_free(ctx->spamsum_context);
-    }
     if(ctx->calculating_blake3)
     {
         ctx->checksums.hasBlake3 = true;
@@ -594,7 +585,7 @@ static void write_checksum_block(aaruformat_context *ctx)
 
     // Write the checksums block
     bool has_checksums = ctx->checksums.hasMd5 || ctx->checksums.hasSha1 || ctx->checksums.hasSha256 ||
-                         ctx->checksums.hasSpamSum || ctx->checksums.hasBlake3;
+                         ctx->checksums.hasBlake3;
 
     if(!has_checksums) return;
 
@@ -651,17 +642,6 @@ static void write_checksum_block(aaruformat_context *ctx)
         checksum_header.entries++;
     }
 
-    if(ctx->checksums.hasSpamSum)
-    {
-        TRACE("Writing SpamSum checksum entry");
-        ChecksumEntry spamsum_entry = {0};
-        spamsum_entry.length        = strlen((const char *)ctx->checksums.spamsum);
-        spamsum_entry.type          = SpamSum;
-        fwrite(&spamsum_entry, sizeof(ChecksumEntry), 1, ctx->imageStream);
-        fwrite(ctx->checksums.spamsum, spamsum_entry.length, 1, ctx->imageStream);
-        checksum_header.length += sizeof(ChecksumEntry) + spamsum_entry.length;
-        checksum_header.entries++;
-    }
 
     if(ctx->checksums.hasBlake3)
     {

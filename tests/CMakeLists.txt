@@ -92,7 +92,6 @@ endif()
 # Test executable (all unit tests)
 add_executable(tests_run
     crc64.cpp
-    spamsum.cpp
     crc32.c
     crc32.h
     flac.cpp

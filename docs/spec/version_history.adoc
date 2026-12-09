@@ -120,4 +120,10 @@ Rework the flux workflow.
 | Draft
 | Natalia Portillo
 | Define Apple Widget tag data type.
+
+| 9 December 2026
+| 2.0di
+| Draft
+| Natalia Portillo
+| Deprecate the SpamSum checksum, limited to media of 192 GiB.
 |===

@@ -96,7 +96,7 @@ static void cleanup_open_failure(aaruformat_context *ctx)
  * - Metadata blocks: CICM XML, Aaru JSON, and other format-specific metadata
  * - Track blocks: CD/DVD track information and sector maps
  * - Dump hardware blocks: Recording device specifications and configuration
- * - Checksum blocks: Media tags and image-level checksums (MD5, SHA-1, SHA-256, BLAKE3, SpamSum)
+ * - Checksum blocks: Media tags and image-level checksums (MD5, SHA-1, SHA-256, BLAKE3)
  *
  * Non-critical block processing errors are logged but don't prevent opening (logging only).
  * Critical errors (especially DDT processing failures) cause the open operation to fail.
@@ -126,7 +126,6 @@ static void cleanup_open_failure(aaruformat_context *ctx)
  *                - "md5=true|false": Recalculate MD5 checksum during resume operations
  *                - "sha1=true|false": Recalculate SHA-1 checksum during resume operations
  *                - "sha256=true|false": Recalculate SHA-256 checksum during resume operations
- *                - "spamsum=true|false": Recalculate SpamSum fuzzy hash during resume operations
  *                - "blake3=true|false": Recalculate BLAKE3 checksum during resume operations
  *                - "compress=true|false": Use compression for new data blocks in resume operations
  *                Example: "deduplicate=true;md5=true;sha1=true"
