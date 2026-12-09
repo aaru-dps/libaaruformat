@@ -112,5 +112,17 @@ The most current and authoritative list is always maintained in the `libaaruform
 |98 |Nintendo Wii U partition-to-key mapping with regions
 |99 |Nintendo Wii partition-to-key mapping with regions
 |100 |Nintendo GameCube/Wii junk region map with LFG seeds
+|101 |AACS Media Key
+|102 |AACS Volume Unique Key
+|103 |Blu-ray sector EDC
+|104 |Erasure coding parity for user data blocks
+|105 |Erasure coding parity for secondary DDT blocks
+|106 |Erasure coding parity for the primary DDT block
+|107 |Erasure coding parity for metadata blocks
+|108 |Erasure coding parity for the index block
+|109 |MiniDisc type (8 bytes)
+|110 |MD-DATA defect list
+|111 |MiniDisc User TOC
+|112 |MD-DATA pre-mastered TOC
 |113 |Apple Widget tag (20 bytes)
 |===
