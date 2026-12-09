@@ -513,7 +513,11 @@ std::vector<uint64_t> IndexedBlockOffsets(const char *path, const uint32_t block
     {
         const auto *entry = static_cast<IndexEntry *>(utarray_eltptr(actx->index_entries, i));
         if(entry->blockType == block_type && (data_type < 0 || entry->dataType == data_type))
-            offsets.push_back(entry->offset);
+        {
+            // Copied first: push_back() takes a reference, and the field of a packed struct is not aligned
+            const uint64_t offset = entry->offset;
+            offsets.push_back(offset);
+        }
     }
 
     aaruf_close(ctx);

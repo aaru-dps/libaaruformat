@@ -2057,7 +2057,9 @@ TEST(CreateImageDdt, SecondaryTableHeaderHasMediaBlocks)
     for(unsigned i = 0; i < utarray_len(actx->index_entries); i++)
     {
         const auto *entry = static_cast<IndexEntry *>(utarray_eltptr(actx->index_entries, i));
-        if(entry->blockType == DeDuplicationTableSecondary) offsets.push_back(entry->offset);
+        // Copied first: push_back() takes a reference, and the field of a packed struct is not aligned
+        const uint64_t offset = entry->offset;
+        if(entry->blockType == DeDuplicationTableSecondary) offsets.push_back(offset);
     }
     EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
     ASSERT_FALSE(offsets.empty());
@@ -2069,7 +2071,8 @@ TEST(CreateImageDdt, SecondaryTableHeaderHasMediaBlocks)
         DdtHeader2 header{};
         ASSERT_EQ(fseek(file, static_cast<long>(offset), SEEK_SET), 0);
         ASSERT_EQ(fread(&header, sizeof(header), 1, file), 1U);
-        EXPECT_EQ(header.blocks, kSectors + 3 + 5);
+        const uint64_t blocks = header.blocks;  // Copied, as gtest takes a reference to a packed field
+        EXPECT_EQ(blocks, kSectors + 3 + 5);
     }
     fclose(file);
     remove(kFilename);
