@@ -202,19 +202,24 @@ AARU_EXPORT bool AARU_CALL aaruf_ecc_cd_is_suffix_correct_mode2(void *context, c
 
     const int form2 = sector[0x12] & 0x20;
 
-    const bool correct_ecc_p = aaruf_ecc_cd_check(context, zeroaddress, sector, 86, 24, 2, 86, sector, 0, 0x10, 0x81C);
-    if(!correct_ecc_p)
+    // Form 2 sectors have no ECC: user data takes its place, and only the EDC can be checked
+    if(!form2)
     {
-        TRACE("Exiting aaruf_ecc_cd_is_suffix_correct_mode2() = false");
-        return false;
-    }
+        const bool correct_ecc_p =
+            aaruf_ecc_cd_check(context, zeroaddress, sector, 86, 24, 2, 86, sector, 0, 0x10, 0x81C);
+        if(!correct_ecc_p)
+        {
+            TRACE("Exiting aaruf_ecc_cd_is_suffix_correct_mode2() = false");
+            return false;
+        }
 
-    const bool correct_ecc_q =
-        aaruf_ecc_cd_check(context, zeroaddress, sector, 52, 43, 86, 88, sector, 0, 0x10, 0x81C + 0xAC);
-    if(!correct_ecc_q)
-    {
-        TRACE("Exiting aaruf_ecc_cd_is_suffix_correct_mode2() = false");
-        return false;
+        const bool correct_ecc_q =
+            aaruf_ecc_cd_check(context, zeroaddress, sector, 52, 43, 86, 88, sector, 0, 0x10, 0x81C + 0xAC);
+        if(!correct_ecc_q)
+        {
+            TRACE("Exiting aaruf_ecc_cd_is_suffix_correct_mode2() = false");
+            return false;
+        }
     }
 
     uint32_t stored_edc;

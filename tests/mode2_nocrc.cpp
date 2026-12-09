@@ -257,6 +257,7 @@ TEST_F(Mode2NoCrcFixture, ValidEdcSurvivesRoundtrip)
         // Form 2 sectors don't have — the ECC area IS user data for Form 2.)
         const uint32_t expected_edc = aaruf_edc_cd_compute(ecc_ctx, 0, buffer, 0x91C, 0x10);
         EXPECT_EQ(read_edc, expected_edc) << "EDC mismatch for sector " << i;
+        EXPECT_TRUE(aaruf_ecc_cd_is_suffix_correct_mode2(ecc_ctx, buffer)) << "Form 2 suffix of sector " << i;
 
         // Verify user data
         const uint8_t fill = static_cast<uint8_t>(0x55 + i);
