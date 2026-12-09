@@ -169,7 +169,7 @@ The `aaruformatContext` structure (in `include/aaruformat/context.h`) holds all 
 - CRC64 with SIMD acceleration (CLMUL on x86, VMULL on ARM)
 
 ### Deduplication
-The DDT (Deduplication Table) uses xxHash and hash maps for block deduplication during write operations. Supports single-level and multi-level (primary/secondary) DDTs.
+The DDT (Deduplication Table) uses 128-bit XXH3 hashes and hash maps for block deduplication during write operations. Supports single-level and multi-level (primary/secondary) DDTs.
 
 ### Console Disc Encryption
 - **PS3**: Per-sector AES-128-CBC; IV = sector number as 128-bit big-endian. Key derived via AES-128-CBC-Encrypt. IRD file parsing for key extraction.
@@ -204,6 +204,8 @@ Tests are in the `tests/` directory using Google Test framework:
 - `mode2_nocrc.cpp`, `mode2_errored.cpp` - CD Mode 2 edge cases
 - `twin_sectors.cpp` - Twin sectors (block, CD, DVD, Apple, multi-level DDT, resume, EC recovery)
 - `flush_checkpoint.cpp` - Reading back sectors being written, `aaruf_flush()` checkpoints, compression changes while writing
+- `resume_changes.cpp` - Changes made to a resumed image are stored: long sectors, metadata, dropped checksums
+- `hash_map.cpp` - Deduplication hash map with 128-bit keys
 
 Test data files are in `tests/data/`.
 
