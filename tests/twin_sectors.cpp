@@ -626,6 +626,70 @@ TEST_F(TwinSectorsFixture, CdMode2SubheaderSuffixResume)
     remove(kFilename);
 }
 
+/// Blu-ray long sectors: the EDC is per twin, and is kept in the twin table with the Blu-ray data type.
+TEST_F(TwinSectorsFixture, BlurayLong)
+{
+    const char *kFilename = "test_twin_bd.aif";
+    void       *ctx       = aaruf_create(kFilename, BDROM, 2048, 8, 0, 0, "deduplicate=false;compress=false",
+                                         reinterpret_cast<const uint8_t *>("gtest"), 5, 0, 0, false);
+    ASSERT_NE(ctx, nullptr);
+
+    for(uint64_t i = 0; i < 8; i++)
+    {
+        auto raw = Pattern(2052, static_cast<uint8_t>(i));
+        ASSERT_EQ(aaruf_write_sector_long(ctx, i, false, raw.data(), SectorStatusDumped, 2052), AARUF_STATUS_OK);
+    }
+
+    auto twin = Pattern(2052, 0x42);
+    ASSERT_EQ(aaruf_write_sector_twin_long(ctx, 1, false, 1, twin.data(), SectorStatusDumped, 2052), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+    EXPECT_EQ(aaruf_verify_image(ctx), AARUF_STATUS_OK);
+
+    uint8_t status = 0;
+    int32_t res    = 0;
+
+    EXPECT_EQ(ReadTwinLong(ctx, 1, 0, &status, &res), Pattern(2052, 1));
+    EXPECT_EQ(ReadTwinLong(ctx, 1, 1, &status, &res), twin);
+    EXPECT_EQ(res, AARUF_STATUS_OK);
+    EXPECT_EQ(ReadTwinLong(ctx, 2, 0, &status, &res), Pattern(2052, 2));
+
+    // Find the twin table and look at the data types of its components
+    uint64_t    offset = 0;
+    const auto *actx   = static_cast<aaruformat_context *>(ctx);
+    for(unsigned i = 0; i < utarray_len(actx->index_entries); i++)
+    {
+        const auto *entry = static_cast<IndexEntry *>(utarray_eltptr(actx->index_entries, i));
+        if(entry->blockType == TwinSectorTable) offset = entry->offset;
+    }
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    ASSERT_NE(offset, 0U);
+
+    FILE *file = fopen(kFilename, "rb");
+    ASSERT_NE(file, nullptr);
+    TwinSectorTableHeader header{};
+    ASSERT_EQ(fseek(file, static_cast<long>(offset), SEEK_SET), 0);
+    ASSERT_EQ(fread(&header, sizeof(header), 1, file), 1U);
+    ASSERT_EQ(header.compression, kCompressionNone);
+
+    bool has_bd_edc = false, has_dvd_edc = false;
+    for(unsigned i = 0; i < header.components; i++)
+    {
+        TwinComponentDescriptor descriptor{};
+        ASSERT_EQ(fread(&descriptor, sizeof(descriptor), 1, file), 1U);
+        if(descriptor.dataType == kDataTypeBdSectorEdc) has_bd_edc = true;
+        if(descriptor.dataType == kDataTypeDvdSectorEdc) has_dvd_edc = true;
+    }
+    fclose(file);
+
+    EXPECT_TRUE(has_bd_edc);
+    EXPECT_FALSE(has_dvd_edc);
+
+    remove(kFilename);
+}
+
 /// DVD long sectors: ID/IED/CPR_MAI/EDC are per twin.
 TEST_F(TwinSectorsFixture, DvdLong)
 {

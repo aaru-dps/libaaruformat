@@ -187,7 +187,12 @@ typedef struct TwinComponentDescriptor
 |`DvdSectorEdc`
 |Inline
 |4
-|DVD or Blu-ray sector error detection code (`BdSectorEdc` is also accepted when reading).
+|DVD sector error detection code. Readers must also accept it in Blu-ray images, where it was used before `BdSectorEdc`.
+
+|`BdSectorEdc`
+|Inline
+|4
+|Blu-ray sector error detection code.
 
 |`DvdTitleKeyDecrypted`
 |Inline

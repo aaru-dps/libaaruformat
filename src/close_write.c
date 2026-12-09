@@ -1794,7 +1794,7 @@ static void write_sector_subchannel(aaruformat_context *ctx)
 }
 
 /** True for the media types whose long sectors carry a Blu-ray EDC (see aaruf_write_sector_long()). */
-static bool is_bluray_media(const uint32_t media_type)
+bool is_bluray_media(const uint32_t media_type)
 {
     switch(media_type)
     {

@@ -983,7 +983,8 @@ static uint16_t twin_component_data_type(const aaruformat_context *ctx, const in
         case kTwinCompDvdCprMai:
             return kDataTypeDvdSectorCprMai;
         case kTwinCompSectorEdc:
-            return kDataTypeDvdSectorEdc;
+            // As the EDC block of twin #0: Blu-ray media have their own data type
+            return is_bluray_media(ctx->image_info.MediaType) ? kDataTypeBdSectorEdc : kDataTypeDvdSectorEdc;
         case kTwinCompTitleKey:
             return kDataTypeDvdTitleKeyDecrypted;
         case kTwinCompTag:

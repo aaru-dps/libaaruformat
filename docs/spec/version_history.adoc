@@ -126,4 +126,6 @@ Rework the flux workflow.
 | Draft
 | Natalia Portillo
 | Deprecate the SpamSum checksum, limited to media of 192 GiB.
+
+Blu-ray twin sectors keep their EDC with the Blu-ray data type.
 |===
