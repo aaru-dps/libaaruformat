@@ -3795,7 +3795,20 @@ static void write_metadata_block(aaruformat_context *ctx)
        ctx->media_serial_number == NULL && ctx->media_barcode == NULL && ctx->media_part_number == NULL &&
        ctx->drive_manufacturer == NULL && ctx->drive_model == NULL && ctx->drive_serial_number == NULL &&
        ctx->drive_firmware_revision == NULL)
+    {
+        // Every field was cleared: the block of a resumed image must not stay in the index
+        for(int k = (int)utarray_len(ctx->index_entries) - 1; k >= 0; k--)
+        {
+            const IndexEntry *entry = (IndexEntry *)utarray_eltptr(ctx->index_entries, k);
+            if(entry && entry->blockType == MetadataBlock && entry->dataType == 0)
+            {
+                utarray_erase(ctx->index_entries, k, 1);
+                ctx->dirty_index_block = true;
+            }
+        }
+
         return;
+    }
 
     ctx->metadata_block_header.blockSize =
         sizeof(MetadataBlockHeader) + ctx->metadata_block_header.creatorLength +

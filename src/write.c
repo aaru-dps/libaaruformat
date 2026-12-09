@@ -42,6 +42,36 @@
  * @param sector_size Size in bytes of the sectors in the block.
  * @return Maximum number of sectors in the block.
  */
+/**
+ * Forgets the checksums loaded from the image and takes their block out of the index. Does nothing for the checksums
+ * being calculated for a new image, which are only stored when the image is closed.
+ */
+static void drop_loaded_checksums(aaruformat_context *ctx)
+{
+    if(!ctx->checksums.hasMd5 && !ctx->checksums.hasSha1 && !ctx->checksums.hasSha256 && !ctx->checksums.hasSpamSum &&
+       !ctx->checksums.hasBlake3)
+        return;
+
+    ctx->checksums.hasMd5     = false;
+    ctx->checksums.hasSha1    = false;
+    ctx->checksums.hasSha256  = false;
+    ctx->checksums.hasSpamSum = false;
+    ctx->checksums.hasBlake3  = false;
+
+    free(ctx->checksums.spamsum);
+    ctx->checksums.spamsum = NULL;
+
+    if(ctx->index_entries == NULL) return;
+
+    for(int k = (int)utarray_len(ctx->index_entries) - 1; k >= 0; k--)
+    {
+        const IndexEntry *entry = (IndexEntry *)utarray_eltptr(ctx->index_entries, k);
+        if(entry && entry->blockType == ChecksumBlock) utarray_erase(ctx->index_entries, k, 1);
+    }
+
+    ctx->dirty_index_block = true;
+}
+
 static uint64_t sectors_per_block(const aaruformat_context *ctx, const uint32_t sector_size)
 {
     const uint64_t max_sectors = 1ULL << ctx->user_data_ddt_header.dataShift;
@@ -241,6 +271,10 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector(void *context, uint64_t sector_
     }
 
     if(length > header_biggest_sector_size(&ctx->header)) set_header_biggest_sector_size(&ctx->header, length);
+
+    // The checksums read from a resumed image describe the user sectors as they were: once one is written they are no
+    // longer true, and they cannot be calculated again, so the image is left without them
+    if(!ctx->twin_write_active && !negative && sector_address < ctx->image_info.Sectors) drop_loaded_checksums(ctx);
 
     // Twins (instances #1..n-1) never take part in rewind detection nor in the image checksums. Long sectors did their
     // own rewind detection before coming here: doing it again would see the same sector twice and drop the checksums
@@ -921,6 +955,7 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector_long(void *context, uint64_t se
                 memcpy(ctx->sector_ied + corrected_sector_address * 2, data + 4, 2);
                 memcpy(ctx->sector_cpr_mai + corrected_sector_address * 6, data + 6, 6);
                 memcpy(ctx->sector_edc + corrected_sector_address * 4, data + 2060, 4);
+                ctx->dirty_dvd_long_sector_blocks = true;
 
                 return aaruf_write_sector(context, sector_address, negative, data + 12, sector_status, 2048);
             }
@@ -937,6 +972,7 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector_long(void *context, uint64_t se
                 memcpy(ctx->sector_ied + corrected_sector_address * 2, data + 4, 2);
                 memcpy(ctx->sector_cpr_mai + corrected_sector_address * 6, data + 2054, 6);
                 memcpy(ctx->sector_edc + corrected_sector_address * 4, data + 2060, 4);
+                ctx->dirty_dvd_long_sector_blocks = true;
 
                 return aaruf_write_sector(context, sector_address, negative, data + 6, sector_status, 2048);
             }
@@ -951,6 +987,7 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector_long(void *context, uint64_t se
                 if(ctx->sector_edc == NULL) ctx->sector_edc = calloc(1, 4 * total_sectors);
 
                 memcpy(ctx->sector_edc + corrected_sector_address * 4, data + 2048, 4);
+                ctx->dirty_bd_sector_edc_block = true;
 
                 return aaruf_write_sector(context, sector_address, negative, data, sector_status, 2048);
             }
@@ -2680,6 +2717,7 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector_tag(void *context, const uint64
             }
 
             memcpy(ctx->sector_id + corrected_sector_address * 4, data, 1);
+            ctx->dirty_dvd_long_sector_blocks = true;  // Mark DVD long sector blocks as dirty
             TRACE("Exiting aaruf_write_sector_tag() = AARUF_STATUS_OK");
             return AARUF_STATUS_OK;
         case kSectorTagDvdSectorNumber:

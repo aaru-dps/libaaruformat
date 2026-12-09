@@ -294,6 +294,9 @@ AARU_EXPORT int32_t AARU_CALL aaruf_set_media_sequence(void *context, const int3
         return AARUF_READ_ONLY;
     }
 
+    // Resumed images only rewrite the blocks that changed
+    ctx->dirty_metadata_block = true;
+
     // Initialize
     if(ctx->metadata_block_header.identifier != MetadataBlock) ctx->metadata_block_header.identifier = MetadataBlock;
 
@@ -424,6 +427,9 @@ AARU_EXPORT int32_t AARU_CALL aaruf_set_creator(void *context, const uint8_t *da
         return AARUF_READ_ONLY;
     }
 
+    // Resumed images only rewrite the blocks that changed
+    ctx->dirty_metadata_block = true;
+
     // Initialize
     if(ctx->metadata_block_header.identifier != MetadataBlock) ctx->metadata_block_header.identifier = MetadataBlock;
 
@@ -537,6 +543,9 @@ AARU_EXPORT int32_t AARU_CALL aaruf_set_comments(void *context, const uint8_t *d
         TRACE("Exiting aaruf_set_comments() = AARUF_READ_ONLY");
         return AARUF_READ_ONLY;
     }
+
+    // Resumed images only rewrite the blocks that changed
+    ctx->dirty_metadata_block = true;
 
     // Initialize
     if(ctx->metadata_block_header.identifier != MetadataBlock) ctx->metadata_block_header.identifier = MetadataBlock;
@@ -764,6 +773,9 @@ AARU_EXPORT int32_t AARU_CALL aaruf_set_media_manufacturer(void *context, const 
         return AARUF_READ_ONLY;
     }
 
+    // Resumed images only rewrite the blocks that changed
+    ctx->dirty_metadata_block = true;
+
     // Initialize
     if(ctx->metadata_block_header.identifier != MetadataBlock) ctx->metadata_block_header.identifier = MetadataBlock;
 
@@ -870,6 +882,9 @@ AARU_EXPORT int32_t AARU_CALL aaruf_set_media_model(void *context, const uint8_t
         TRACE("Exiting aaruf_set_media_model() = AARUF_READ_ONLY");
         return AARUF_READ_ONLY;
     }
+
+    // Resumed images only rewrite the blocks that changed
+    ctx->dirty_metadata_block = true;
 
     // Initialize
     if(ctx->metadata_block_header.identifier != MetadataBlock) ctx->metadata_block_header.identifier = MetadataBlock;
@@ -985,6 +1000,9 @@ AARU_EXPORT int32_t AARU_CALL aaruf_set_media_serial_number(void *context, const
         TRACE("Exiting aaruf_set_media_serial_number() = AARUF_READ_ONLY");
         return AARUF_READ_ONLY;
     }
+
+    // Resumed images only rewrite the blocks that changed
+    ctx->dirty_metadata_block = true;
 
     // Initialize
     if(ctx->metadata_block_header.identifier != MetadataBlock) ctx->metadata_block_header.identifier = MetadataBlock;
@@ -1108,6 +1126,9 @@ AARU_EXPORT int32_t AARU_CALL aaruf_set_media_barcode(void *context, const uint8
         return AARUF_READ_ONLY;
     }
 
+    // Resumed images only rewrite the blocks that changed
+    ctx->dirty_metadata_block = true;
+
     // Initialize
     if(ctx->metadata_block_header.identifier != MetadataBlock) ctx->metadata_block_header.identifier = MetadataBlock;
 
@@ -1229,6 +1250,9 @@ AARU_EXPORT int32_t AARU_CALL aaruf_set_media_part_number(void *context, const u
         return AARUF_READ_ONLY;
     }
 
+    // Resumed images only rewrite the blocks that changed
+    ctx->dirty_metadata_block = true;
+
     // Initialize
     if(ctx->metadata_block_header.identifier != MetadataBlock) ctx->metadata_block_header.identifier = MetadataBlock;
 
@@ -1343,6 +1367,9 @@ AARU_EXPORT int32_t AARU_CALL aaruf_set_drive_manufacturer(void *context, const 
         TRACE("Exiting aaruf_set_drive_manufacturer() = AARUF_READ_ONLY");
         return AARUF_READ_ONLY;
     }
+
+    // Resumed images only rewrite the blocks that changed
+    ctx->dirty_metadata_block = true;
 
     // Initialize
     if(ctx->metadata_block_header.identifier != MetadataBlock) ctx->metadata_block_header.identifier = MetadataBlock;
@@ -1465,6 +1492,9 @@ AARU_EXPORT int32_t AARU_CALL aaruf_set_drive_model(void *context, const uint8_t
         TRACE("Exiting aaruf_set_drive_model() = AARUF_READ_ONLY");
         return AARUF_READ_ONLY;
     }
+
+    // Resumed images only rewrite the blocks that changed
+    ctx->dirty_metadata_block = true;
 
     // Initialize
     if(ctx->metadata_block_header.identifier != MetadataBlock) ctx->metadata_block_header.identifier = MetadataBlock;
@@ -1589,6 +1619,9 @@ AARU_EXPORT int32_t AARU_CALL aaruf_set_drive_serial_number(void *context, const
         TRACE("Exiting aaruf_set_drive_serial_number() = AARUF_READ_ONLY");
         return AARUF_READ_ONLY;
     }
+
+    // Resumed images only rewrite the blocks that changed
+    ctx->dirty_metadata_block = true;
 
     // Initialize
     if(ctx->metadata_block_header.identifier != MetadataBlock) ctx->metadata_block_header.identifier = MetadataBlock;
@@ -1725,6 +1758,9 @@ AARU_EXPORT int32_t AARU_CALL aaruf_set_drive_firmware_revision(void *context, c
         TRACE("Exiting aaruf_set_drive_firmware_revision() = AARUF_READ_ONLY");
         return AARUF_READ_ONLY;
     }
+
+    // Resumed images only rewrite the blocks that changed
+    ctx->dirty_metadata_block = true;
 
     // Initialize
     if(ctx->metadata_block_header.identifier != MetadataBlock) ctx->metadata_block_header.identifier = MetadataBlock;
@@ -2008,6 +2044,9 @@ AARU_EXPORT int32_t AARU_CALL aaruf_clear_media_sequence(void *context)
         return AARUF_READ_ONLY;
     }
 
+    // Resumed images only rewrite the blocks that changed
+    ctx->dirty_metadata_block = true;
+
     if(ctx->metadata_block_header.identifier != MetadataBlock)
     {
         TRACE("Exiting aaruf_clear_media_sequence() = AARUF_STATUS_OK");
@@ -2139,6 +2178,9 @@ AARU_EXPORT int32_t AARU_CALL aaruf_clear_creator(void *context)
         return AARUF_READ_ONLY;
     }
 
+    // Resumed images only rewrite the blocks that changed
+    ctx->dirty_metadata_block = true;
+
     if(ctx->metadata_block_header.identifier != MetadataBlock)
     {
         TRACE("Exiting aaruf_clear_creator() = AARUF_STATUS_OK");
@@ -2268,6 +2310,9 @@ AARU_EXPORT int32_t AARU_CALL aaruf_clear_comments(void *context)
         return AARUF_READ_ONLY;
     }
 
+    // Resumed images only rewrite the blocks that changed
+    ctx->dirty_metadata_block = true;
+
     if(ctx->metadata_block_header.identifier != MetadataBlock)
     {
         TRACE("Exiting aaruf_clear_comments() = AARUF_STATUS_OK");
@@ -2350,6 +2395,9 @@ AARU_EXPORT int32_t AARU_CALL aaruf_clear_media_title(void *context)
         TRACE("Exiting aaruf_clear_media_title() = AARUF_READ_ONLY");
         return AARUF_READ_ONLY;
     }
+
+    // Resumed images only rewrite the blocks that changed
+    ctx->dirty_metadata_block = true;
 
     if(ctx->metadata_block_header.identifier != MetadataBlock)
     {
@@ -2435,6 +2483,9 @@ AARU_EXPORT int32_t AARU_CALL aaruf_clear_media_manufacturer(void *context)
         return AARUF_READ_ONLY;
     }
 
+    // Resumed images only rewrite the blocks that changed
+    ctx->dirty_metadata_block = true;
+
     if(ctx->metadata_block_header.identifier != MetadataBlock)
     {
         TRACE("Exiting aaruf_clear_media_manufacturer() = AARUF_STATUS_OK");
@@ -2518,6 +2569,9 @@ AARU_EXPORT int32_t AARU_CALL aaruf_clear_media_model(void *context)
         TRACE("Exiting aaruf_clear_media_model() = AARUF_READ_ONLY");
         return AARUF_READ_ONLY;
     }
+
+    // Resumed images only rewrite the blocks that changed
+    ctx->dirty_metadata_block = true;
 
     if(ctx->metadata_block_header.identifier != MetadataBlock)
     {
@@ -2605,6 +2659,9 @@ AARU_EXPORT int32_t AARU_CALL aaruf_clear_media_serial_number(void *context)
         return AARUF_READ_ONLY;
     }
 
+    // Resumed images only rewrite the blocks that changed
+    ctx->dirty_metadata_block = true;
+
     if(ctx->metadata_block_header.identifier != MetadataBlock)
     {
         TRACE("Exiting aaruf_clear_media_serial_number() = AARUF_STATUS_OK");
@@ -2690,6 +2747,9 @@ AARU_EXPORT int32_t AARU_CALL aaruf_clear_media_barcode(void *context)
         TRACE("Exiting aaruf_clear_media_barcode() = AARUF_READ_ONLY");
         return AARUF_READ_ONLY;
     }
+
+    // Resumed images only rewrite the blocks that changed
+    ctx->dirty_metadata_block = true;
 
     if(ctx->metadata_block_header.identifier != MetadataBlock)
     {
@@ -2777,6 +2837,9 @@ AARU_EXPORT int32_t AARU_CALL aaruf_clear_media_part_number(void *context)
         return AARUF_READ_ONLY;
     }
 
+    // Resumed images only rewrite the blocks that changed
+    ctx->dirty_metadata_block = true;
+
     if(ctx->metadata_block_header.identifier != MetadataBlock)
     {
         TRACE("Exiting aaruf_clear_media_part_number() = AARUF_STATUS_OK");
@@ -2863,6 +2926,9 @@ AARU_EXPORT int32_t AARU_CALL aaruf_clear_drive_manufacturer(void *context)
         return AARUF_READ_ONLY;
     }
 
+    // Resumed images only rewrite the blocks that changed
+    ctx->dirty_metadata_block = true;
+
     if(ctx->metadata_block_header.identifier != MetadataBlock)
     {
         TRACE("Exiting aaruf_clear_drive_manufacturer() = AARUF_STATUS_OK");
@@ -2948,6 +3014,9 @@ AARU_EXPORT int32_t AARU_CALL aaruf_clear_drive_model(void *context)
         TRACE("Exiting aaruf_clear_drive_model() = AARUF_READ_ONLY");
         return AARUF_READ_ONLY;
     }
+
+    // Resumed images only rewrite the blocks that changed
+    ctx->dirty_metadata_block = true;
 
     if(ctx->metadata_block_header.identifier != MetadataBlock)
     {
@@ -3038,6 +3107,9 @@ AARU_EXPORT int32_t AARU_CALL aaruf_clear_drive_serial_number(void *context)
         return AARUF_READ_ONLY;
     }
 
+    // Resumed images only rewrite the blocks that changed
+    ctx->dirty_metadata_block = true;
+
     if(ctx->metadata_block_header.identifier != MetadataBlock)
     {
         TRACE("Exiting aaruf_clear_drive_serial_number() = AARUF_STATUS_OK");
@@ -3125,6 +3197,9 @@ AARU_EXPORT int32_t AARU_CALL aaruf_clear_drive_firmware_revision(void *context)
         TRACE("Exiting aaruf_clear_drive_firmware_revision() = AARUF_READ_ONLY");
         return AARUF_READ_ONLY;
     }
+
+    // Resumed images only rewrite the blocks that changed
+    ctx->dirty_metadata_block = true;
 
     if(ctx->metadata_block_header.identifier != MetadataBlock)
     {
