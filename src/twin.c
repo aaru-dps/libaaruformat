@@ -731,13 +731,16 @@ static int32_t twin_write_common(void *context, const uint64_t sector_address, c
     {
         if(group->count - 1 >= group->capacity)
         {
-            const uint16_t new_capacity = group->capacity == 0 ? 2 : (uint16_t)(group->capacity * 2);
-            TwinInstance  *grown        = realloc(group->instances, new_capacity * sizeof(TwinInstance));
+            // Doubled in 32 bits: doubling 32768 would wrap to 0 in the 16 bits of the capacity
+            uint32_t new_capacity = group->capacity == 0 ? 2 : (uint32_t)group->capacity * 2;
+            if(new_capacity > UINT16_MAX) new_capacity = UINT16_MAX;
+
+            TwinInstance *grown = realloc(group->instances, new_capacity * sizeof(TwinInstance));
 
             if(grown == NULL) return AARUF_ERROR_NOT_ENOUGH_MEMORY;
 
             group->instances = grown;
-            group->capacity  = new_capacity;
+            group->capacity  = (uint16_t)new_capacity;
         }
 
         group->count++;

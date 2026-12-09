@@ -465,7 +465,15 @@ AARU_EXPORT int32_t AARU_CALL aaruf_read_sector(void *context, const uint64_t se
     }
     // Twin #0 of a twinned sector: the DDT pointer is twin #0's, its real status is in the twin table
     else if(*sector_status == SectorStatusTwin)
+    {
         *sector_status = twin_resolve_twin0_status(ctx, sector_address, negative);
+
+        // The twin table is only written when the image is closed. If it is missing, as after a checkpoint, a twinned
+        // sector with no pointer is one whose twin #0 was never written
+        if(offset == 0 && block_offset == 0 &&
+           twin_find_group(ctx, twin_internal_index(ctx, sector_address, negative)) == NULL)
+            *sector_status = SectorStatusNotDumped;
+    }
 
     // Partially written image... as we can't know the real sector size just assume it's common :/
     if(*sector_status == SectorStatusNotDumped)

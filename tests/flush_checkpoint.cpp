@@ -335,3 +335,51 @@ TEST(FlushCheckpoint, ResumeKeepsZstdOptions)
     ExpectContents(kFilename, generation);
     remove(kFilename);
 }
+
+/*
+ * The twin sector table is only written when the image is closed. A sector that only has twins, with no twin #0, must
+ * read as not dumped from the image left by a checkpoint, not as a dumped sector with no data.
+ */
+TEST(FlushCheckpointTwins, TwinOnlySectorWithoutTableIsNotDumped)
+{
+    const char *kFilename = "test_flush_twin_only.aif";
+    const char *kCopy     = "test_flush_twin_only_copy.aif";
+
+    void *ctx = aaruf_create(kFilename, 1, 512, 8, 0, 0, "deduplicate=false;compress=false",
+                             reinterpret_cast<const uint8_t *>("gtest"), 5, 0, 0, false);
+    ASSERT_NE(ctx, nullptr);
+
+    uint8_t sector[512];
+    memset(sector, 0x11, sizeof(sector));
+    ASSERT_EQ(aaruf_write_sector(ctx, 0, false, sector, SectorStatusDumped, sizeof(sector)), AARUF_STATUS_OK);
+    memset(sector, 0x22, sizeof(sector));
+    ASSERT_EQ(aaruf_write_sector_twin(ctx, 0, false, 1, sector, SectorStatusDumped, sizeof(sector)), AARUF_STATUS_OK);
+    // Sector 3 only gets a twin
+    memset(sector, 0x33, sizeof(sector));
+    ASSERT_EQ(aaruf_write_sector_twin(ctx, 3, false, 1, sector, SectorStatusDumped, sizeof(sector)), AARUF_STATUS_OK);
+
+    ASSERT_EQ(aaruf_flush(ctx), AARUF_STATUS_OK);
+    CopyFile(kFilename, kCopy);
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    void *copy = aaruf_open(kCopy, false, nullptr);
+    ASSERT_NE(copy, nullptr);
+
+    uint8_t  read_back[512];
+    uint32_t length = sizeof(read_back);
+    uint8_t  status = 0xFF;
+
+    // Twin #0 of sector 0 is there, as a normal sector
+    ASSERT_EQ(aaruf_read_sector(copy, 0, false, read_back, &length, &status), AARUF_STATUS_OK);
+    EXPECT_EQ(status, SectorStatusDumped);
+    EXPECT_EQ(read_back[0], 0x11);
+
+    length = sizeof(read_back);
+    status = 0xFF;
+    EXPECT_EQ(aaruf_read_sector(copy, 3, false, read_back, &length, &status), AARUF_STATUS_SECTOR_NOT_DUMPED);
+    EXPECT_EQ(status, SectorStatusNotDumped);
+
+    EXPECT_EQ(aaruf_close(copy), AARUF_STATUS_OK);
+    remove(kFilename);
+    remove(kCopy);
+}
