@@ -1907,6 +1907,50 @@ TEST(CreateImageMetadata, JsonSizeQueryWithoutBuffer)
     remove(kFilename);
 }
 
+/// The header of a secondary DDT table gives the number of blocks of the media, as the primary one does.
+TEST(CreateImageDdt, SecondaryTableHeaderHasMediaBlocks)
+{
+    const char        *kFilename = "test_secondary_ddt_header.aif";
+    constexpr uint64_t kSectors  = 100;
+    void *ctx = aaruf_create(kFilename, 1, 512, kSectors, 3, 5, "deduplicate=false;compress=false;table_shift=4",
+                             reinterpret_cast<const uint8_t *>("gtest"), 5, 0, 0, false);
+    ASSERT_NE(ctx, nullptr);
+
+    uint8_t sector[512];
+    for(uint64_t i = 0; i < kSectors; i++)
+    {
+        memset(sector, static_cast<int>(i + 1), sizeof(sector));
+        ASSERT_EQ(aaruf_write_sector(ctx, i, false, sector, SectorStatusDumped, sizeof(sector)), AARUF_STATUS_OK);
+    }
+
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+
+    const auto           *actx = static_cast<aaruformat_context *>(ctx);
+    std::vector<uint64_t> offsets;
+    for(unsigned i = 0; i < utarray_len(actx->index_entries); i++)
+    {
+        const auto *entry = static_cast<IndexEntry *>(utarray_eltptr(actx->index_entries, i));
+        if(entry->blockType == DeDuplicationTableSecondary) offsets.push_back(entry->offset);
+    }
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    ASSERT_FALSE(offsets.empty());
+
+    FILE *file = fopen(kFilename, "rb");
+    ASSERT_NE(file, nullptr);
+    for(const uint64_t offset : offsets)
+    {
+        DdtHeader2 header{};
+        ASSERT_EQ(fseek(file, static_cast<long>(offset), SEEK_SET), 0);
+        ASSERT_EQ(fread(&header, sizeof(header), 1, file), 1U);
+        EXPECT_EQ(header.blocks, kSectors + 3 + 5);
+    }
+    fclose(file);
+    remove(kFilename);
+}
+
 /// The user sector count does not include negative nor overflow sectors, while writing and after reopening.
 TEST(CreateImageSectorCount, UserSectorsExcludeNegativeAndOverflow)
 {

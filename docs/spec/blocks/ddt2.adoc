@@ -69,7 +69,7 @@ Writers *MUST NOT* produce this identifier in new images.
 |uint64_t
 |8 bytes
 |previousLevel
-|Pointer to absolute byte offset in the image file where the previous table level resides
+|Pointer to absolute byte offset in the image file where the previous table level resided when this table was written. Informative: the previous level can be written again elsewhere without its subtables being written again, so readers must not use it to find it.
 
 |uint32_t
 |4 bytes
@@ -89,7 +89,7 @@ Writers *MUST NOT* produce this identifier in new images.
 |uint64_t
 |8 bytes
 |start
-|The first LBA contained in this table. It must be 0 for ‘DDT2’ blocks and can be other number for subtables ‘DDTS’
+|The first block contained in this table, counted from the first block of the media, negative displacement included. It must be 0 for ‘DDT2’ blocks and can be other number for subtables ‘DDTS’
 
 |uint8_t
 |1 byte

@@ -1824,7 +1824,7 @@ static int32_t write_secondary_ddt_v2(aaruformat_context *ctx, SecondaryDdtEntry
     ddt_header.tableLevel          = ctx->user_data_ddt_header.tableLevel + 1;
     ddt_header.previousLevelOffset = ctx->primary_ddt_offset;
     ddt_header.negative            = ctx->user_data_ddt_header.negative;
-    ddt_header.blocks              = items_per_ddt_entry;
+    ddt_header.blocks              = ctx->user_data_ddt_header.blocks;
     ddt_header.overflow            = ctx->user_data_ddt_header.overflow;
     ddt_header.start               = secondary->position * items_per_ddt_entry;
     ddt_header.blockAlignmentShift = ctx->user_data_ddt_header.blockAlignmentShift;
