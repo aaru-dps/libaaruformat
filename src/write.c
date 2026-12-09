@@ -1734,7 +1734,9 @@ int32_t aaruf_close_current_block(aaruformat_context *ctx)
                 cmp_buffer, ctx->current_block_header.length * 2, ctx->writing_buffer, ctx->current_block_header.length,
                 flac_block_size, true, false, "hamming", 12, 15, true, false, 0, 8, "Aaru", 4);
 
-            if(ctx->current_block_header.cmpLength >= ctx->current_block_header.length)
+            // The encoder returns 0 when it fails: the block is then stored as it is
+            if(ctx->current_block_header.cmpLength == 0 ||
+               ctx->current_block_header.cmpLength >= ctx->current_block_header.length)
             {
                 ctx->current_block_header.compression = kCompressionNone;
                 free(cmp_buffer);
