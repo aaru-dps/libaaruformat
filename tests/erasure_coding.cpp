@@ -498,3 +498,20 @@ TEST_F(ErasureCodingTest, RecoverCorruptedTracksBlockOnOpen)
     EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
     remove(kFilename);
 }
+
+/**
+ * @test The whole header is damaged, not only its first bytes: every field must come from the backup header.
+ */
+TEST_F(ErasureCodingTest, BackupHeaderRecoveryOfWholeHeader)
+{
+    uint64_t golden_crc = 0;
+    ASSERT_TRUE(create_ec_image("data/mf2hd.aif", "ec_test_output.aif", 4, 2, &golden_crc));
+    ASSERT_TRUE(copy_file("ec_test_output.aif", "ec_test_corrupt.aif"));
+
+    corrupt_file("ec_test_corrupt.aif", 0, sizeof(AaruHeaderV2));
+
+    bool           success  = false;
+    const uint64_t read_crc = compute_image_crc("ec_test_corrupt.aif", &success);
+    ASSERT_TRUE(success) << "The image could not be opened and read with its whole header damaged";
+    EXPECT_EQ(read_crc, golden_crc);
+}

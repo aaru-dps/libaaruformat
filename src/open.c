@@ -279,6 +279,8 @@ AARU_EXPORT void *AARU_CALL aaruf_open(const char *filepath, const bool resume_m
         return NULL;
     }
 
+    bool header_from_backup = false;
+
     TRACE("Reading header at position 0");
     aaruf_fseek(ctx->imageStream, 0, SEEK_SET);
     read_bytes = fread(&ctx->header, 1, sizeof(AaruHeader), ctx->imageStream);
@@ -318,6 +320,7 @@ AARU_EXPORT void *AARU_CALL aaruf_open(const char *filepath, const bool resume_m
                 {
                     TRACE("Recovery footer backup header valid, using it");
                     memcpy(&ctx->header, &recovery_footer.backupHeader, sizeof(AaruHeaderV2));
+                    header_from_backup = true;
                     /* Seek past the header for the next read */
                     aaruf_fseek(ctx->imageStream, (aaru_off_t)sizeof(AaruHeaderV2), SEEK_SET);
                 }
@@ -358,8 +361,8 @@ AARU_EXPORT void *AARU_CALL aaruf_open(const char *filepath, const bool resume_m
         return NULL;
     }
 
-    // Read new header version
-    if(ctx->header.imageMajorVersion >= AARUF_VERSION_V2)
+    // Read new header version, unless it came whole from the backup because the one at position 0 is damaged
+    if(ctx->header.imageMajorVersion >= AARUF_VERSION_V2 && !header_from_backup)
     {
         TRACE("Reading new header version at position 0");
         aaruf_fseek(ctx->imageStream, 0, SEEK_SET);
