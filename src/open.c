@@ -473,44 +473,63 @@ AARU_EXPORT void *AARU_CALL aaruf_open(const char *filepath, const bool resume_m
 
     ctx->image_info.MediaType = ctx->header.mediaType;
 
+    /* Load the erasure coding recovery map from the footer at the end of the file before anything else is read, so
+     * the index and the blocks found damaged can be recovered while they are processed */
+    ec_load_ecmb(ctx);
+
+    // An index protected by erasure coding is checked against the CRC in the erasure coding map, and rebuilt from its
+    // parity if it is damaged
+    uint8_t *protected_index      = NULL;
+    uint32_t protected_index_size = 0;
+
+    if(ctx->ec_recovery_available && ec_read_index_block(ctx, ctx->header.indexOffset, &protected_index,
+                                                         &protected_index_size) == AARUF_STATUS_OK)
+    {
+        index_entries = process_index_v3_from_memory(ctx, protected_index, protected_index_size);
+        free(protected_index);
+    }
+
     // Read the index header
-    TRACE("Reading index header at position %" PRIu64, ctx->header.indexOffset);
-    if(aaruf_fseek(ctx->imageStream, (aaru_off_t)ctx->header.indexOffset, SEEK_SET) != 0)
+    if(index_entries == NULL)
     {
-        cleanup_open_failure(ctx);
-        aaruf_set_open_error(AARUF_ERROR_CANNOT_READ_INDEX);
+        TRACE("Reading index header at position %" PRIu64, ctx->header.indexOffset);
+        if(aaruf_fseek(ctx->imageStream, (aaru_off_t)ctx->header.indexOffset, SEEK_SET) != 0)
+        {
+            cleanup_open_failure(ctx);
+            aaruf_set_open_error(AARUF_ERROR_CANNOT_READ_INDEX);
 
-        return NULL;
+            return NULL;
+        }
+
+        pos = aaruf_ftell(ctx->imageStream);
+        if(pos != ctx->header.indexOffset)
+        {
+            cleanup_open_failure(ctx);
+            aaruf_set_open_error(AARUF_ERROR_CANNOT_READ_INDEX);
+
+            return NULL;
+        }
+
+        read_bytes = fread(&signature, 1, sizeof(uint32_t), ctx->imageStream);
+
+        if(read_bytes != sizeof(uint32_t) ||
+           (signature != IndexBlock && signature != IndexBlock2 && signature != IndexBlock3))
+        {
+            FATAL("Could not read index header or incorrect identifier %4.4s", (char *)&signature);
+            cleanup_open_failure(ctx);
+            aaruf_set_open_error(AARUF_ERROR_CANNOT_READ_INDEX);
+
+            TRACE("Exiting aaruf_open() = NULL");
+            return NULL;
+        }
+
+        if(signature == IndexBlock)
+            index_entries = process_index_v1(ctx);
+        else if(signature == IndexBlock2)
+            index_entries = process_index_v2(ctx);
+        else if(signature == IndexBlock3)
+            index_entries = process_index_v3(ctx);
     }
-
-    pos = aaruf_ftell(ctx->imageStream);
-    if(pos != ctx->header.indexOffset)
-    {
-        cleanup_open_failure(ctx);
-        aaruf_set_open_error(AARUF_ERROR_CANNOT_READ_INDEX);
-
-        return NULL;
-    }
-
-    read_bytes = fread(&signature, 1, sizeof(uint32_t), ctx->imageStream);
-
-    if(read_bytes != sizeof(uint32_t) ||
-       (signature != IndexBlock && signature != IndexBlock2 && signature != IndexBlock3))
-    {
-        FATAL("Could not read index header or incorrect identifier %4.4s", (char *)&signature);
-        cleanup_open_failure(ctx);
-        aaruf_set_open_error(AARUF_ERROR_CANNOT_READ_INDEX);
-
-        TRACE("Exiting aaruf_open() = NULL");
-        return NULL;
-    }
-
-    if(signature == IndexBlock)
-        index_entries = process_index_v1(ctx);
-    else if(signature == IndexBlock2)
-        index_entries = process_index_v2(ctx);
-    else if(signature == IndexBlock3)
-        index_entries = process_index_v3(ctx);
 
     if(index_entries == NULL)
     {
@@ -531,10 +550,6 @@ AARU_EXPORT void *AARU_CALL aaruf_open(const char *filepath, const bool resume_m
         TRACE("Block type %4.4s with data type %d is indexed to be at %" PRIu64 "", (char *)&entry->blockType,
               entry->dataType, entry->offset);
     }
-
-    /* Load the erasure coding recovery map from the footer at the end of the file before processing the blocks, so
-     * the blocks found damaged can be recovered while they are processed */
-    ec_load_ecmb(ctx);
 
     bool found_user_data_ddt  = false;
     bool has_flux_block       = false;

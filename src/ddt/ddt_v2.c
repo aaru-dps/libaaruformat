@@ -27,6 +27,531 @@
 #include "internal.h"
 #include "log.h"
 
+/** Where a DDT block is read from: the image, or a copy of the block in memory. */
+typedef struct
+{
+    FILE          *stream;    ///< Image stream, positioned at the block. Used when memory is NULL.
+    const uint8_t *memory;    ///< On-disk bytes of the block, or NULL.
+    size_t         length;    ///< Size of memory.
+    size_t         position;  ///< Next byte of memory to read.
+} DdtSource;
+
+/** Reads from a DDT source as fread() does with elements of one byte: returns the number of bytes read. */
+static size_t ddt_source_read(DdtSource *source, void *buffer, size_t count)
+{
+    if(source->memory == NULL) return fread(buffer, 1, count, source->stream);
+
+    const size_t available = source->length - source->position;
+    if(count > available) count = available;
+
+    memcpy(buffer, source->memory + source->position, count);
+    source->position += count;
+    return count;
+}
+
+/** Reads and processes a DDT block from a source positioned at its header. See process_ddt_v2(). */
+static int32_t process_ddt_v2_source(aaruformat_context *ctx, IndexEntry *entry, bool *found_user_data_ddt,
+                                     DdtSource source)
+{
+    size_t     read_bytes = 0;
+    DdtHeader2 ddt_header;
+    uint8_t   *cmp_data = NULL;
+    uint8_t    lzma_properties[LZMA_PROPERTIES_LENGTH];
+    size_t     lzma_size     = 0;
+    int        error_no      = 0;
+    crc64_ctx *crc64_context = NULL;
+    uint64_t   crc64         = 0;
+    uint8_t   *buffer        = NULL;
+
+
+    // Even if those two checks shall have been done before
+    TRACE("Reading DDT block header at position %" PRIu64, entry->offset);
+    read_bytes = ddt_source_read(&source, &ddt_header, sizeof(DdtHeader2));
+
+    if(read_bytes != sizeof(DdtHeader2))
+    {
+        FATAL("Could not read block header at %" PRIu64 "", entry->offset);
+
+        TRACE("Exiting process_ddt_v2() = AARUF_ERROR_CANNOT_READ_BLOCK");
+        return AARUF_ERROR_CANNOT_READ_BLOCK;
+    }
+
+    ctx->image_info.ImageSize += ddt_header.cmpLength;
+
+    if(entry->dataType == kDataTypeUserData)
+    {
+        // User area sectors is blocks stored in DDT minus the negative and overflow displacement blocks
+        ctx->image_info.Sectors   = ddt_header.blocks - ddt_header.negative - ddt_header.overflow;
+        // We need the header later for the shift calculations
+        ctx->user_data_ddt_header = ddt_header;
+        ctx->ddt_version          = 2;
+        // Store the primary DDT table's file offset for secondary table references
+        ctx->primary_ddt_offset   = entry->offset;
+
+        // Check for DDT compression
+        switch(ddt_header.compression)
+        {
+            case kCompressionLzma:
+                if(ddt_header.cmpLength <= LZMA_PROPERTIES_LENGTH)
+                {
+                    FATAL("Compressed DDT payload too small (%" PRIu64 ") for LZMA properties.", ddt_header.cmpLength);
+                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK");
+                    return AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK;
+                }
+
+                lzma_size = (size_t)(ddt_header.cmpLength - LZMA_PROPERTIES_LENGTH);
+
+                cmp_data = (uint8_t *)malloc(lzma_size);
+                if(cmp_data == NULL)
+                {
+                    TRACE("Cannot allocate memory for DDT, continuing...");
+                    break;
+                }
+
+                buffer = malloc(ddt_header.length);
+                if(buffer == NULL)
+                {
+                    TRACE("Cannot allocate memory for DDT, continuing...");
+                    free(cmp_data);
+                    break;
+                }
+
+                read_bytes = ddt_source_read(&source, lzma_properties, LZMA_PROPERTIES_LENGTH);
+                if(read_bytes != LZMA_PROPERTIES_LENGTH)
+                {
+                    TRACE("Could not read LZMA properties, continuing...");
+                    free(cmp_data);
+                    free(buffer);
+                    break;
+                }
+
+                read_bytes = ddt_source_read(&source, cmp_data, lzma_size);
+                if(read_bytes != lzma_size)
+                {
+                    TRACE("Could not read compressed block, continuing...");
+                    free(cmp_data);
+                    free(buffer);
+                    break;
+                }
+
+                read_bytes = ddt_header.length;
+                TRACE("Decompressing block of size %zu bytes", ddt_header.length);
+                error_no = aaruf_lzma_decode_buffer(buffer, &read_bytes, cmp_data, &lzma_size, lzma_properties,
+                                                    LZMA_PROPERTIES_LENGTH);
+
+                if(error_no != 0)
+                {
+                    FATAL("Got error %d from LZMA, stopping...", error_no);
+                    free(cmp_data);
+                    free(buffer);
+                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK");
+                    return AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK;
+                }
+
+                if(read_bytes != ddt_header.length)
+                {
+                    FATAL("Error decompressing block, should be {0} bytes but got {1} bytes., stopping...");
+                    free(cmp_data);
+                    free(buffer);
+                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK");
+                    return AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK;
+                }
+
+                free(cmp_data);
+
+                crc64_context = aaruf_crc64_init();
+
+                if(crc64_context == NULL)
+                {
+                    FATAL("Could not initialize CRC64.");
+                    free(buffer);
+
+                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_CANNOT_READ_BLOCK");
+                    return AARUF_ERROR_CANNOT_READ_BLOCK;
+                }
+
+                aaruf_crc64_update(crc64_context, buffer, read_bytes);
+                aaruf_crc64_final(crc64_context, &crc64);
+                aaruf_crc64_free(crc64_context);
+
+                if(crc64 != ddt_header.crc64)
+                {
+                    FATAL("Expected DDT CRC 0x%16lX but got 0x%16lX.", ddt_header.crc64, crc64);
+                    free(buffer);
+                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_INVALID_BLOCK_CRC");
+                    return AARUF_ERROR_INVALID_BLOCK_CRC;
+                }
+
+                ctx->user_data_ddt2 = (uint64_t *)buffer;
+
+                ctx->in_memory_ddt   = true;
+                *found_user_data_ddt = true;
+
+                break;
+            case kCompressionZstd:
+                if(ddt_header.cmpLength == 0)
+                {
+                    FATAL("Compressed DDT payload has zero length for zstd.");
+                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK");
+                    return AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK;
+                }
+
+                cmp_data = (uint8_t *)malloc(ddt_header.cmpLength);
+                if(cmp_data == NULL)
+                {
+                    TRACE("Cannot allocate memory for DDT, continuing...");
+                    break;
+                }
+
+                buffer = malloc(ddt_header.length);
+                if(buffer == NULL)
+                {
+                    TRACE("Cannot allocate memory for DDT, continuing...");
+                    free(cmp_data);
+                    break;
+                }
+
+                read_bytes = ddt_source_read(&source, cmp_data, ddt_header.cmpLength);
+                if(read_bytes != ddt_header.cmpLength)
+                {
+                    TRACE("Could not read compressed block, continuing...");
+                    free(cmp_data);
+                    free(buffer);
+                    break;
+                }
+
+                read_bytes =
+                    aaruf_zstd_decode_buffer(buffer, ddt_header.length, cmp_data, ddt_header.cmpLength);
+
+                if(read_bytes != ddt_header.length)
+                {
+                    FATAL("Error decompressing zstd DDT, expected %zu got %zu", ddt_header.length, read_bytes);
+                    free(cmp_data);
+                    free(buffer);
+                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK");
+                    return AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK;
+                }
+
+                free(cmp_data);
+
+                crc64_context = aaruf_crc64_init();
+
+                if(crc64_context == NULL)
+                {
+                    FATAL("Could not initialize CRC64.");
+                    free(buffer);
+                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_CANNOT_READ_BLOCK");
+                    return AARUF_ERROR_CANNOT_READ_BLOCK;
+                }
+
+                aaruf_crc64_update(crc64_context, buffer, read_bytes);
+                aaruf_crc64_final(crc64_context, &crc64);
+                aaruf_crc64_free(crc64_context);
+
+                if(crc64 != ddt_header.crc64)
+                {
+                    FATAL("Expected DDT CRC 0x%16lX but got 0x%16lX.", ddt_header.crc64, crc64);
+                    free(buffer);
+                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_INVALID_BLOCK_CRC");
+                    return AARUF_ERROR_INVALID_BLOCK_CRC;
+                }
+
+                ctx->user_data_ddt2 = (uint64_t *)buffer;
+
+                ctx->in_memory_ddt   = true;
+                *found_user_data_ddt = true;
+
+                break;
+            case kCompressionNone:
+                buffer = malloc(ddt_header.length);
+
+                if(buffer == NULL)
+                {
+                    TRACE("Cannot allocate memory for DDT, continuing...");
+                    break;
+                }
+
+                TRACE("Reading DDT of length %zu bytes", ddt_header.length);
+                read_bytes = ddt_source_read(&source, buffer, ddt_header.length);
+
+                if(read_bytes != ddt_header.length)
+                {
+                    free(buffer);
+                    FATAL("Could not read deduplication table, continuing...");
+                    break;
+                }
+
+                crc64_context = aaruf_crc64_init();
+
+                if(crc64_context == NULL)
+                {
+                    FATAL("Could not initialize CRC64.");
+                    free(buffer);
+                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_CANNOT_READ_BLOCK");
+                    return AARUF_ERROR_CANNOT_READ_BLOCK;
+                }
+
+                aaruf_crc64_update(crc64_context, buffer, read_bytes);
+                aaruf_crc64_final(crc64_context, &crc64);
+                aaruf_crc64_free(crc64_context);
+
+                if(crc64 != ddt_header.crc64)
+                {
+                    FATAL("Expected DDT CRC 0x%16lX but got 0x%16lX.", ddt_header.crc64, crc64);
+                    free(buffer);
+                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_INVALID_BLOCK_CRC");
+                    return AARUF_ERROR_INVALID_BLOCK_CRC;
+                }
+
+                ctx->user_data_ddt2 = (uint64_t *)buffer;
+
+                ctx->in_memory_ddt   = true;
+                *found_user_data_ddt = true;
+
+                break;
+            default:
+                TRACE("Found unknown compression type %d, continuing...", ddt_header.compression);
+                *found_user_data_ddt = false;
+                break;
+        }
+    }
+    else if(entry->dataType == kDataTypeCdSectorPrefix || entry->dataType == kDataTypeCdSectorSuffix)
+        switch(ddt_header.compression)
+        {
+            case kCompressionLzma:
+                if(ddt_header.cmpLength <= LZMA_PROPERTIES_LENGTH)
+                {
+                    FATAL("Compressed DDT payload too small (%" PRIu64 ") for LZMA properties.", ddt_header.cmpLength);
+                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK");
+                    return AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK;
+                }
+
+                lzma_size = (size_t)(ddt_header.cmpLength - LZMA_PROPERTIES_LENGTH);
+
+                cmp_data = (uint8_t *)malloc(lzma_size);
+                if(cmp_data == NULL)
+                {
+                    TRACE("Cannot allocate memory for DDT, continuing...");
+                    break;
+                }
+
+                buffer = malloc(ddt_header.length);
+                if(buffer == NULL)
+                {
+                    TRACE("Cannot allocate memory for DDT, continuing...");
+                    free(cmp_data);
+                    break;
+                }
+
+                read_bytes = ddt_source_read(&source, lzma_properties, LZMA_PROPERTIES_LENGTH);
+                if(read_bytes != LZMA_PROPERTIES_LENGTH)
+                {
+                    TRACE("Could not read LZMA properties, continuing...");
+                    free(cmp_data);
+                    free(buffer);
+                    break;
+                }
+
+                read_bytes = ddt_source_read(&source, cmp_data, lzma_size);
+                if(read_bytes != lzma_size)
+                {
+                    TRACE("Could not read compressed block, continuing...");
+                    free(cmp_data);
+                    free(buffer);
+                    break;
+                }
+
+                read_bytes = ddt_header.length;
+                TRACE("Decompressing block of size %zu bytes", ddt_header.length);
+                error_no = aaruf_lzma_decode_buffer(buffer, &read_bytes, cmp_data, &lzma_size, lzma_properties,
+                                                    LZMA_PROPERTIES_LENGTH);
+
+                if(error_no != 0)
+                {
+                    FATAL("Got error %d from LZMA, stopping...", error_no);
+                    free(cmp_data);
+                    free(buffer);
+                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK");
+                    return AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK;
+                }
+
+                if(read_bytes != ddt_header.length)
+                {
+                    FATAL("Error decompressing block, should be {0} bytes but got {1} bytes., stopping...");
+                    free(cmp_data);
+                    free(buffer);
+                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK");
+                    return AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK;
+                }
+
+                free(cmp_data);
+                cmp_data = NULL;
+
+                crc64_context = aaruf_crc64_init();
+
+                if(crc64_context == NULL)
+                {
+                    FATAL("Could not initialize CRC64.");
+                    free(buffer);
+                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_CANNOT_READ_BLOCK");
+                    return AARUF_ERROR_CANNOT_READ_BLOCK;
+                }
+
+                aaruf_crc64_update(crc64_context, buffer, read_bytes);
+                aaruf_crc64_final(crc64_context, &crc64);
+                aaruf_crc64_free(crc64_context);
+
+                if(crc64 != ddt_header.crc64)
+                {
+                    FATAL("Expected DDT CRC 0x%16lX but got 0x%16lX.", ddt_header.crc64, crc64);
+                    free(buffer);
+                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_INVALID_BLOCK_CRC");
+                    return AARUF_ERROR_INVALID_BLOCK_CRC;
+                }
+
+                if(entry->dataType == kDataTypeCdSectorPrefix)
+                    ctx->sector_prefix_ddt2 = (uint64_t *)buffer;
+                else if(entry->dataType == kDataTypeCdSectorSuffix)
+                    ctx->sector_suffix_ddt2 = (uint64_t *)buffer;
+                else
+                    free(buffer);
+
+                break;
+            case kCompressionZstd:
+                if(ddt_header.cmpLength == 0)
+                {
+                    FATAL("Compressed DDT payload has zero length for zstd.");
+                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK");
+                    return AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK;
+                }
+
+                cmp_data = (uint8_t *)malloc(ddt_header.cmpLength);
+                if(cmp_data == NULL)
+                {
+                    TRACE("Cannot allocate memory for DDT, continuing...");
+                    break;
+                }
+
+                buffer = malloc(ddt_header.length);
+                if(buffer == NULL)
+                {
+                    TRACE("Cannot allocate memory for DDT, continuing...");
+                    free(cmp_data);
+                    break;
+                }
+
+                read_bytes = ddt_source_read(&source, cmp_data, ddt_header.cmpLength);
+                if(read_bytes != ddt_header.cmpLength)
+                {
+                    TRACE("Could not read compressed block, continuing...");
+                    free(cmp_data);
+                    free(buffer);
+                    break;
+                }
+
+                read_bytes =
+                    aaruf_zstd_decode_buffer(buffer, ddt_header.length, cmp_data, ddt_header.cmpLength);
+
+                if(read_bytes != ddt_header.length)
+                {
+                    FATAL("Error decompressing zstd DDT, expected %zu got %zu", ddt_header.length, read_bytes);
+                    free(cmp_data);
+                    free(buffer);
+                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK");
+                    return AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK;
+                }
+
+                free(cmp_data);
+                cmp_data = NULL;
+
+                crc64_context = aaruf_crc64_init();
+
+                if(crc64_context == NULL)
+                {
+                    FATAL("Could not initialize CRC64.");
+                    free(buffer);
+                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_CANNOT_READ_BLOCK");
+                    return AARUF_ERROR_CANNOT_READ_BLOCK;
+                }
+
+                aaruf_crc64_update(crc64_context, buffer, read_bytes);
+                aaruf_crc64_final(crc64_context, &crc64);
+                aaruf_crc64_free(crc64_context);
+
+                if(crc64 != ddt_header.crc64)
+                {
+                    FATAL("Expected DDT CRC 0x%16lX but got 0x%16lX.", ddt_header.crc64, crc64);
+                    free(buffer);
+                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_INVALID_BLOCK_CRC");
+                    return AARUF_ERROR_INVALID_BLOCK_CRC;
+                }
+
+                if(entry->dataType == kDataTypeCdSectorPrefix)
+                    ctx->sector_prefix_ddt2 = (uint64_t *)buffer;
+                else if(entry->dataType == kDataTypeCdSectorSuffix)
+                    ctx->sector_suffix_ddt2 = (uint64_t *)buffer;
+                else
+                    free(buffer);
+
+                break;
+
+            case kCompressionNone:
+                buffer = malloc(ddt_header.length);
+
+                if(buffer == NULL)
+                {
+                    TRACE("Cannot allocate memory for deduplication table.");
+                    break;
+                }
+
+                read_bytes = ddt_source_read(&source, buffer, ddt_header.length);
+
+                if(read_bytes != ddt_header.length)
+                {
+                    free(buffer);
+                    FATAL("Could not read deduplication table, continuing...");
+                    break;
+                }
+
+                crc64_context = aaruf_crc64_init();
+
+                if(crc64_context == NULL)
+                {
+                    FATAL("Could not initialize CRC64.");
+                    free(buffer);
+                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_CANNOT_READ_BLOCK");
+                    return AARUF_ERROR_CANNOT_READ_BLOCK;
+                }
+
+                aaruf_crc64_update(crc64_context, buffer, read_bytes);
+                aaruf_crc64_final(crc64_context, &crc64);
+                aaruf_crc64_free(crc64_context);
+
+                if(crc64 != ddt_header.crc64)
+                {
+                    FATAL("Expected DDT CRC 0x%16lX but got 0x%16lX.", ddt_header.crc64, crc64);
+                    free(buffer);
+                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_INVALID_BLOCK_CRC");
+                    return AARUF_ERROR_INVALID_BLOCK_CRC;
+                }
+
+                if(entry->dataType == kDataTypeCdSectorPrefix)
+                    ctx->sector_prefix_ddt2 = (uint64_t *)buffer;
+                else if(entry->dataType == kDataTypeCdSectorSuffix)
+                    ctx->sector_suffix_ddt2 = (uint64_t *)buffer;
+                else
+                    free(buffer);
+
+                break;
+            default:
+                TRACE("Found unknown compression type %d, continuing...", ddt_header.compression);
+                break;
+        }
+
+    TRACE("Exiting process_ddt_v2() = AARUF_STATUS_OK");
+    return AARUF_STATUS_OK;
+}
+
 /**
  * @brief Processes a DDT v2 block from the image stream.
  *
@@ -99,16 +624,7 @@ int32_t process_ddt_v2(aaruformat_context *ctx, IndexEntry *entry, bool *found_u
 {
     TRACE("Entering process_ddt_v2(%p, %p, %d)", ctx, entry, *found_user_data_ddt);
 
-    int        pos        = 0;
-    size_t     read_bytes = 0;
-    DdtHeader2 ddt_header;
-    uint8_t   *cmp_data = NULL;
-    uint8_t    lzma_properties[LZMA_PROPERTIES_LENGTH];
-    size_t     lzma_size     = 0;
-    int        error_no      = 0;
-    crc64_ctx *crc64_context = NULL;
-    uint64_t   crc64         = 0;
-    uint8_t   *buffer        = NULL;
+    int pos = 0;
 
     // Check if the context and image stream are valid
     if(ctx == NULL || ctx->imageStream == NULL)
@@ -117,6 +633,25 @@ int32_t process_ddt_v2(aaruformat_context *ctx, IndexEntry *entry, bool *found_u
 
         TRACE("Exiting process_ddt_v2() = AARUF_ERROR_NOT_AARUFORMAT");
         return AARUF_ERROR_NOT_AARUFORMAT;
+    }
+
+    // A table protected by erasure coding is read whole, checked against the CRC in the erasure coding map and
+    // rebuilt from its parity if it is damaged: the table is then read from memory, not from the file
+    uint8_t  *protected_block = NULL;
+    uint32_t  protected_size  = 0;
+    DdtSource source          = {ctx->imageStream, NULL, 0, 0};
+
+    if(ctx->ec_recovery_available &&
+       ec_read_ddt_primary_block(ctx, entry->offset, &protected_block, &protected_size) == AARUF_STATUS_OK)
+    {
+        source.memory = protected_block;
+        source.length = protected_size;
+
+        const int32_t res = process_ddt_v2_source(ctx, entry, found_user_data_ddt, source);
+        free(protected_block);
+
+        TRACE("Exiting process_ddt_v2() = %d", res);
+        return res;
     }
 
     // Seek to block
@@ -129,492 +664,10 @@ int32_t process_ddt_v2(aaruformat_context *ctx, IndexEntry *entry, bool *found_u
         return AARUF_ERROR_CANNOT_READ_BLOCK;
     }
 
-    // Even if those two checks shall have been done before
-    TRACE("Reading DDT block header at position %" PRIu64, entry->offset);
-    read_bytes = fread(&ddt_header, 1, sizeof(DdtHeader2), ctx->imageStream);
+    const int32_t res = process_ddt_v2_source(ctx, entry, found_user_data_ddt, source);
 
-    if(read_bytes != sizeof(DdtHeader2))
-    {
-        FATAL("Could not read block header at %" PRIu64 "", entry->offset);
-
-        TRACE("Exiting process_ddt_v2() = AARUF_ERROR_CANNOT_READ_BLOCK");
-        return AARUF_ERROR_CANNOT_READ_BLOCK;
-    }
-
-    ctx->image_info.ImageSize += ddt_header.cmpLength;
-
-    if(entry->dataType == kDataTypeUserData)
-    {
-        // User area sectors is blocks stored in DDT minus the negative and overflow displacement blocks
-        ctx->image_info.Sectors   = ddt_header.blocks - ddt_header.negative - ddt_header.overflow;
-        // We need the header later for the shift calculations
-        ctx->user_data_ddt_header = ddt_header;
-        ctx->ddt_version          = 2;
-        // Store the primary DDT table's file offset for secondary table references
-        ctx->primary_ddt_offset   = entry->offset;
-
-        // Check for DDT compression
-        switch(ddt_header.compression)
-        {
-            case kCompressionLzma:
-                if(ddt_header.cmpLength <= LZMA_PROPERTIES_LENGTH)
-                {
-                    FATAL("Compressed DDT payload too small (%" PRIu64 ") for LZMA properties.", ddt_header.cmpLength);
-                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK");
-                    return AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK;
-                }
-
-                lzma_size = (size_t)(ddt_header.cmpLength - LZMA_PROPERTIES_LENGTH);
-
-                cmp_data = (uint8_t *)malloc(lzma_size);
-                if(cmp_data == NULL)
-                {
-                    TRACE("Cannot allocate memory for DDT, continuing...");
-                    break;
-                }
-
-                buffer = malloc(ddt_header.length);
-                if(buffer == NULL)
-                {
-                    TRACE("Cannot allocate memory for DDT, continuing...");
-                    free(cmp_data);
-                    break;
-                }
-
-                read_bytes = fread(lzma_properties, 1, LZMA_PROPERTIES_LENGTH, ctx->imageStream);
-                if(read_bytes != LZMA_PROPERTIES_LENGTH)
-                {
-                    TRACE("Could not read LZMA properties, continuing...");
-                    free(cmp_data);
-                    free(buffer);
-                    break;
-                }
-
-                read_bytes = fread(cmp_data, 1, lzma_size, ctx->imageStream);
-                if(read_bytes != lzma_size)
-                {
-                    TRACE("Could not read compressed block, continuing...");
-                    free(cmp_data);
-                    free(buffer);
-                    break;
-                }
-
-                read_bytes = ddt_header.length;
-                TRACE("Decompressing block of size %zu bytes", ddt_header.length);
-                error_no = aaruf_lzma_decode_buffer(buffer, &read_bytes, cmp_data, &lzma_size, lzma_properties,
-                                                    LZMA_PROPERTIES_LENGTH);
-
-                if(error_no != 0)
-                {
-                    FATAL("Got error %d from LZMA, stopping...", error_no);
-                    free(cmp_data);
-                    free(buffer);
-                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK");
-                    return AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK;
-                }
-
-                if(read_bytes != ddt_header.length)
-                {
-                    FATAL("Error decompressing block, should be {0} bytes but got {1} bytes., stopping...");
-                    free(cmp_data);
-                    free(buffer);
-                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK");
-                    return AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK;
-                }
-
-                free(cmp_data);
-
-                crc64_context = aaruf_crc64_init();
-
-                if(crc64_context == NULL)
-                {
-                    FATAL("Could not initialize CRC64.");
-                    free(buffer);
-
-                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_CANNOT_READ_BLOCK");
-                    return AARUF_ERROR_CANNOT_READ_BLOCK;
-                }
-
-                aaruf_crc64_update(crc64_context, buffer, read_bytes);
-                aaruf_crc64_final(crc64_context, &crc64);
-                aaruf_crc64_free(crc64_context);
-
-                if(crc64 != ddt_header.crc64)
-                {
-                    FATAL("Expected DDT CRC 0x%16lX but got 0x%16lX.", ddt_header.crc64, crc64);
-                    free(buffer);
-                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_INVALID_BLOCK_CRC");
-                    return AARUF_ERROR_INVALID_BLOCK_CRC;
-                }
-
-                ctx->user_data_ddt2 = (uint64_t *)buffer;
-
-                ctx->in_memory_ddt   = true;
-                *found_user_data_ddt = true;
-
-                break;
-            case kCompressionZstd:
-                if(ddt_header.cmpLength == 0)
-                {
-                    FATAL("Compressed DDT payload has zero length for zstd.");
-                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK");
-                    return AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK;
-                }
-
-                cmp_data = (uint8_t *)malloc(ddt_header.cmpLength);
-                if(cmp_data == NULL)
-                {
-                    TRACE("Cannot allocate memory for DDT, continuing...");
-                    break;
-                }
-
-                buffer = malloc(ddt_header.length);
-                if(buffer == NULL)
-                {
-                    TRACE("Cannot allocate memory for DDT, continuing...");
-                    free(cmp_data);
-                    break;
-                }
-
-                read_bytes = fread(cmp_data, 1, ddt_header.cmpLength, ctx->imageStream);
-                if(read_bytes != ddt_header.cmpLength)
-                {
-                    TRACE("Could not read compressed block, continuing...");
-                    free(cmp_data);
-                    free(buffer);
-                    break;
-                }
-
-                read_bytes =
-                    aaruf_zstd_decode_buffer(buffer, ddt_header.length, cmp_data, ddt_header.cmpLength);
-
-                if(read_bytes != ddt_header.length)
-                {
-                    FATAL("Error decompressing zstd DDT, expected %zu got %zu", ddt_header.length, read_bytes);
-                    free(cmp_data);
-                    free(buffer);
-                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK");
-                    return AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK;
-                }
-
-                free(cmp_data);
-
-                crc64_context = aaruf_crc64_init();
-
-                if(crc64_context == NULL)
-                {
-                    FATAL("Could not initialize CRC64.");
-                    free(buffer);
-                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_CANNOT_READ_BLOCK");
-                    return AARUF_ERROR_CANNOT_READ_BLOCK;
-                }
-
-                aaruf_crc64_update(crc64_context, buffer, read_bytes);
-                aaruf_crc64_final(crc64_context, &crc64);
-                aaruf_crc64_free(crc64_context);
-
-                if(crc64 != ddt_header.crc64)
-                {
-                    FATAL("Expected DDT CRC 0x%16lX but got 0x%16lX.", ddt_header.crc64, crc64);
-                    free(buffer);
-                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_INVALID_BLOCK_CRC");
-                    return AARUF_ERROR_INVALID_BLOCK_CRC;
-                }
-
-                ctx->user_data_ddt2 = (uint64_t *)buffer;
-
-                ctx->in_memory_ddt   = true;
-                *found_user_data_ddt = true;
-
-                break;
-            case kCompressionNone:
-                buffer = malloc(ddt_header.length);
-
-                if(buffer == NULL)
-                {
-                    TRACE("Cannot allocate memory for DDT, continuing...");
-                    break;
-                }
-
-                TRACE("Reading DDT of length %zu bytes", ddt_header.length);
-                read_bytes = fread(buffer, 1, ddt_header.length, ctx->imageStream);
-
-                if(read_bytes != ddt_header.length)
-                {
-                    free(buffer);
-                    FATAL("Could not read deduplication table, continuing...");
-                    break;
-                }
-
-                crc64_context = aaruf_crc64_init();
-
-                if(crc64_context == NULL)
-                {
-                    FATAL("Could not initialize CRC64.");
-                    free(buffer);
-                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_CANNOT_READ_BLOCK");
-                    return AARUF_ERROR_CANNOT_READ_BLOCK;
-                }
-
-                aaruf_crc64_update(crc64_context, buffer, read_bytes);
-                aaruf_crc64_final(crc64_context, &crc64);
-                aaruf_crc64_free(crc64_context);
-
-                if(crc64 != ddt_header.crc64)
-                {
-                    FATAL("Expected DDT CRC 0x%16lX but got 0x%16lX.", ddt_header.crc64, crc64);
-                    free(buffer);
-                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_INVALID_BLOCK_CRC");
-                    return AARUF_ERROR_INVALID_BLOCK_CRC;
-                }
-
-                ctx->user_data_ddt2 = (uint64_t *)buffer;
-
-                ctx->in_memory_ddt   = true;
-                *found_user_data_ddt = true;
-
-                break;
-            default:
-                TRACE("Found unknown compression type %d, continuing...", ddt_header.compression);
-                *found_user_data_ddt = false;
-                break;
-        }
-    }
-    else if(entry->dataType == kDataTypeCdSectorPrefix || entry->dataType == kDataTypeCdSectorSuffix)
-        switch(ddt_header.compression)
-        {
-            case kCompressionLzma:
-                if(ddt_header.cmpLength <= LZMA_PROPERTIES_LENGTH)
-                {
-                    FATAL("Compressed DDT payload too small (%" PRIu64 ") for LZMA properties.", ddt_header.cmpLength);
-                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK");
-                    return AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK;
-                }
-
-                lzma_size = (size_t)(ddt_header.cmpLength - LZMA_PROPERTIES_LENGTH);
-
-                cmp_data = (uint8_t *)malloc(lzma_size);
-                if(cmp_data == NULL)
-                {
-                    TRACE("Cannot allocate memory for DDT, continuing...");
-                    break;
-                }
-
-                buffer = malloc(ddt_header.length);
-                if(buffer == NULL)
-                {
-                    TRACE("Cannot allocate memory for DDT, continuing...");
-                    free(cmp_data);
-                    break;
-                }
-
-                read_bytes = fread(lzma_properties, 1, LZMA_PROPERTIES_LENGTH, ctx->imageStream);
-                if(read_bytes != LZMA_PROPERTIES_LENGTH)
-                {
-                    TRACE("Could not read LZMA properties, continuing...");
-                    free(cmp_data);
-                    free(buffer);
-                    break;
-                }
-
-                read_bytes = fread(cmp_data, 1, lzma_size, ctx->imageStream);
-                if(read_bytes != lzma_size)
-                {
-                    TRACE("Could not read compressed block, continuing...");
-                    free(cmp_data);
-                    free(buffer);
-                    break;
-                }
-
-                read_bytes = ddt_header.length;
-                TRACE("Decompressing block of size %zu bytes", ddt_header.length);
-                error_no = aaruf_lzma_decode_buffer(buffer, &read_bytes, cmp_data, &lzma_size, lzma_properties,
-                                                    LZMA_PROPERTIES_LENGTH);
-
-                if(error_no != 0)
-                {
-                    FATAL("Got error %d from LZMA, stopping...", error_no);
-                    free(cmp_data);
-                    free(buffer);
-                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK");
-                    return AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK;
-                }
-
-                if(read_bytes != ddt_header.length)
-                {
-                    FATAL("Error decompressing block, should be {0} bytes but got {1} bytes., stopping...");
-                    free(cmp_data);
-                    free(buffer);
-                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK");
-                    return AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK;
-                }
-
-                free(cmp_data);
-                cmp_data = NULL;
-
-                crc64_context = aaruf_crc64_init();
-
-                if(crc64_context == NULL)
-                {
-                    FATAL("Could not initialize CRC64.");
-                    free(buffer);
-                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_CANNOT_READ_BLOCK");
-                    return AARUF_ERROR_CANNOT_READ_BLOCK;
-                }
-
-                aaruf_crc64_update(crc64_context, buffer, read_bytes);
-                aaruf_crc64_final(crc64_context, &crc64);
-                aaruf_crc64_free(crc64_context);
-
-                if(crc64 != ddt_header.crc64)
-                {
-                    FATAL("Expected DDT CRC 0x%16lX but got 0x%16lX.", ddt_header.crc64, crc64);
-                    free(buffer);
-                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_INVALID_BLOCK_CRC");
-                    return AARUF_ERROR_INVALID_BLOCK_CRC;
-                }
-
-                if(entry->dataType == kDataTypeCdSectorPrefix)
-                    ctx->sector_prefix_ddt2 = (uint64_t *)buffer;
-                else if(entry->dataType == kDataTypeCdSectorSuffix)
-                    ctx->sector_suffix_ddt2 = (uint64_t *)buffer;
-                else
-                    free(buffer);
-
-                break;
-            case kCompressionZstd:
-                if(ddt_header.cmpLength == 0)
-                {
-                    FATAL("Compressed DDT payload has zero length for zstd.");
-                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK");
-                    return AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK;
-                }
-
-                cmp_data = (uint8_t *)malloc(ddt_header.cmpLength);
-                if(cmp_data == NULL)
-                {
-                    TRACE("Cannot allocate memory for DDT, continuing...");
-                    break;
-                }
-
-                buffer = malloc(ddt_header.length);
-                if(buffer == NULL)
-                {
-                    TRACE("Cannot allocate memory for DDT, continuing...");
-                    free(cmp_data);
-                    break;
-                }
-
-                read_bytes = fread(cmp_data, 1, ddt_header.cmpLength, ctx->imageStream);
-                if(read_bytes != ddt_header.cmpLength)
-                {
-                    TRACE("Could not read compressed block, continuing...");
-                    free(cmp_data);
-                    free(buffer);
-                    break;
-                }
-
-                read_bytes =
-                    aaruf_zstd_decode_buffer(buffer, ddt_header.length, cmp_data, ddt_header.cmpLength);
-
-                if(read_bytes != ddt_header.length)
-                {
-                    FATAL("Error decompressing zstd DDT, expected %zu got %zu", ddt_header.length, read_bytes);
-                    free(cmp_data);
-                    free(buffer);
-                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK");
-                    return AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK;
-                }
-
-                free(cmp_data);
-                cmp_data = NULL;
-
-                crc64_context = aaruf_crc64_init();
-
-                if(crc64_context == NULL)
-                {
-                    FATAL("Could not initialize CRC64.");
-                    free(buffer);
-                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_CANNOT_READ_BLOCK");
-                    return AARUF_ERROR_CANNOT_READ_BLOCK;
-                }
-
-                aaruf_crc64_update(crc64_context, buffer, read_bytes);
-                aaruf_crc64_final(crc64_context, &crc64);
-                aaruf_crc64_free(crc64_context);
-
-                if(crc64 != ddt_header.crc64)
-                {
-                    FATAL("Expected DDT CRC 0x%16lX but got 0x%16lX.", ddt_header.crc64, crc64);
-                    free(buffer);
-                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_INVALID_BLOCK_CRC");
-                    return AARUF_ERROR_INVALID_BLOCK_CRC;
-                }
-
-                if(entry->dataType == kDataTypeCdSectorPrefix)
-                    ctx->sector_prefix_ddt2 = (uint64_t *)buffer;
-                else if(entry->dataType == kDataTypeCdSectorSuffix)
-                    ctx->sector_suffix_ddt2 = (uint64_t *)buffer;
-                else
-                    free(buffer);
-
-                break;
-
-            case kCompressionNone:
-                buffer = malloc(ddt_header.length);
-
-                if(buffer == NULL)
-                {
-                    TRACE("Cannot allocate memory for deduplication table.");
-                    break;
-                }
-
-                read_bytes = fread(buffer, 1, ddt_header.length, ctx->imageStream);
-
-                if(read_bytes != ddt_header.length)
-                {
-                    free(buffer);
-                    FATAL("Could not read deduplication table, continuing...");
-                    break;
-                }
-
-                crc64_context = aaruf_crc64_init();
-
-                if(crc64_context == NULL)
-                {
-                    FATAL("Could not initialize CRC64.");
-                    free(buffer);
-                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_CANNOT_READ_BLOCK");
-                    return AARUF_ERROR_CANNOT_READ_BLOCK;
-                }
-
-                aaruf_crc64_update(crc64_context, buffer, read_bytes);
-                aaruf_crc64_final(crc64_context, &crc64);
-                aaruf_crc64_free(crc64_context);
-
-                if(crc64 != ddt_header.crc64)
-                {
-                    FATAL("Expected DDT CRC 0x%16lX but got 0x%16lX.", ddt_header.crc64, crc64);
-                    free(buffer);
-                    TRACE("Exiting process_ddt_v2() = AARUF_ERROR_INVALID_BLOCK_CRC");
-                    return AARUF_ERROR_INVALID_BLOCK_CRC;
-                }
-
-                if(entry->dataType == kDataTypeCdSectorPrefix)
-                    ctx->sector_prefix_ddt2 = (uint64_t *)buffer;
-                else if(entry->dataType == kDataTypeCdSectorSuffix)
-                    ctx->sector_suffix_ddt2 = (uint64_t *)buffer;
-                else
-                    free(buffer);
-
-                break;
-            default:
-                TRACE("Found unknown compression type %d, continuing...", ddt_header.compression);
-                break;
-        }
-
-    TRACE("Exiting process_ddt_v2() = AARUF_STATUS_OK");
-    return AARUF_STATUS_OK;
+    TRACE("Exiting process_ddt_v2() = %d", res);
+    return res;
 }
 
 /**

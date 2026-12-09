@@ -477,6 +477,18 @@ typedef struct aaruformat_context
     uint16_t ec_ddt_M;                ///< M for DDT-secondary group.
     uint32_t ec_ddt_shard_size;       ///< Shard size for DDT-secondary group.
     void    *ec_ddt_block_lookup;     ///< uthash: block file offset → stripe index + position (DDT group).
+    void    *ec_ddtp_stripes;         ///< Parsed EcReadStripe array for DDT-primary group.
+    uint32_t ec_ddtp_stripe_count;    ///< Number of DDT-primary stripes.
+    uint16_t ec_ddtp_K;               ///< K for DDT-primary group.
+    uint16_t ec_ddtp_M;               ///< M for DDT-primary group.
+    uint32_t ec_ddtp_shard_size;      ///< Shard size for DDT-primary group.
+    void    *ec_ddtp_block_lookup;    ///< uthash: block file offset → stripe index + position (DDT-primary group).
+    void    *ec_index_stripes;        ///< Parsed EcReadStripe array for index group.
+    uint32_t ec_index_stripe_count;   ///< Number of index stripes.
+    uint16_t ec_index_K;              ///< K for index group.
+    uint16_t ec_index_M;              ///< M for index group.
+    uint32_t ec_index_shard_size;     ///< Shard size for index group.
+    void    *ec_index_block_lookup;   ///< uthash: block file offset → stripe index + position (index group).
     bool     ec_recovery_available;   ///< True if ECMB loaded and recovery is possible.
     bool     ec_recovery_in_progress; ///< Recursion guard for recovery (prevents infinite loops).
 

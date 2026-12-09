@@ -86,6 +86,26 @@ int32_t ec_recover_meta_block(aaruformat_context *ctx, uint64_t block_offset,
                               uint8_t **recovered_data, uint32_t *recovered_size);
 
 /**
+ * @brief Reads the index block at a given file offset, verified against the erasure coding map and rebuilt from its
+ *        parity if it is damaged.
+ *
+ * @param data Receives the on-disk bytes of the block (header and entries), to be freed by the caller.
+ * @param size Receives the size of data.
+ * @return AARUF_STATUS_OK, or an error if the block is not protected or cannot be rebuilt.
+ */
+int32_t ec_read_index_block(aaruformat_context *ctx, uint64_t block_offset, uint8_t **data, uint32_t *size);
+
+/**
+ * @brief Reads a DDT block named by the index (the user data, CD prefix or CD suffix table) at a given file offset,
+ *        verified against the erasure coding map and rebuilt from its parity if it is damaged.
+ *
+ * @param data Receives the on-disk bytes of the block (header and payload), to be freed by the caller.
+ * @param size Receives the size of data.
+ * @return AARUF_STATUS_OK, or an error if the block is not protected or cannot be rebuilt.
+ */
+int32_t ec_read_ddt_primary_block(aaruformat_context *ctx, uint64_t block_offset, uint8_t **data, uint32_t *size);
+
+/**
  * @brief Attempt to recover a DDT secondary block at a given file offset.
  */
 int32_t ec_recover_ddt_block(aaruformat_context *ctx, uint64_t block_offset,

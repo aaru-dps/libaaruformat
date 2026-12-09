@@ -248,6 +248,10 @@ The recovery chain defines the fallback sequence when structures are damaged:
 
 NOTE: All recovery uses the generic `ec_recover_raw_block()` primitive which reads surviving stripe members, RS-decodes the erased shard, and returns raw recovered on-disk bytes. Group-specific wrappers (`ec_recover_data_block`, `ec_recover_meta_block`, `ec_recover_ddt_block`) select the appropriate stripe group.
 
+The CRC of the index covers its entries and the CRC of a DDT block covers its table, but neither covers its own header.
+A reader should therefore check the index, and each DDT block named by it, against the `shardCrc64` of its stripe entry before using it, and rebuild it from its parity when they differ.
+The erasure coding map is found through the recovery footer, so this can be done before the index is read.
+
 ==== File Layout
 
 The erasure coding structures are written at the end of the file:

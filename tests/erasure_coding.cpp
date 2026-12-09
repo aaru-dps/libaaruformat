@@ -841,3 +841,184 @@ TEST_F(ErasureCodingTest, RecoverSecondaryDdtBeyondOneStripe)
     remove(kFilename);
     remove(kDamaged);
 }
+
+/**
+ * @test The index of an erasure coded image is damaged, in its header or in its entries: it is rebuilt from its
+ * parity and the image opens and reads as before.
+ */
+TEST_F(ErasureCodingTest, RecoverCorruptedIndex)
+{
+    uint64_t golden_crc = 0;
+    ASSERT_TRUE(create_ec_image("data/mf2hd.aif", "ec_test_output.aif", 4, 2, &golden_crc));
+
+    void *ctx = aaruf_open("ec_test_output.aif", false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+    const uint64_t index_offset = static_cast<aaruformat_context *>(ctx)->header.indexOffset;
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    ASSERT_NE(index_offset, 0U);
+
+    // The identifier, the whole header, one entry, and several entries
+    const struct
+    {
+        uint64_t offset;
+        size_t   count;
+    } damages[] = {{index_offset, 4},
+                   {index_offset, sizeof(IndexHeader3)},
+                   {index_offset + sizeof(IndexHeader3) + 6, 8},
+                   {index_offset + sizeof(IndexHeader3), 3 * sizeof(IndexEntry)}};
+
+    for(const auto &damage : damages)
+    {
+        SCOPED_TRACE(damage.offset);
+        SCOPED_TRACE(damage.count);
+        ASSERT_TRUE(copy_file("ec_test_output.aif", "ec_test_corrupt.aif"));
+        FlipBytes("ec_test_corrupt.aif", damage.offset, damage.count);
+
+        bool           success  = false;
+        const uint64_t read_crc = compute_image_crc("ec_test_corrupt.aif", &success);
+        ASSERT_TRUE(success) << "The image with a damaged index could not be opened and read";
+        EXPECT_EQ(read_crc, golden_crc);
+    }
+}
+
+/**
+ * @test The header and the index are both damaged: the backup header gives the place of the index, and the index
+ * is rebuilt from its parity.
+ */
+TEST_F(ErasureCodingTest, RecoverCorruptedHeaderAndIndex)
+{
+    uint64_t golden_crc = 0;
+    ASSERT_TRUE(create_ec_image("data/mf2hd.aif", "ec_test_output.aif", 4, 2, &golden_crc));
+
+    void *ctx = aaruf_open("ec_test_output.aif", false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+    const uint64_t index_offset = static_cast<aaruformat_context *>(ctx)->header.indexOffset;
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ASSERT_TRUE(copy_file("ec_test_output.aif", "ec_test_corrupt.aif"));
+    corrupt_file("ec_test_corrupt.aif", 0, sizeof(AaruHeaderV2));
+    FlipBytes("ec_test_corrupt.aif", index_offset, sizeof(IndexHeader3) + sizeof(IndexEntry));
+
+    bool           success  = false;
+    const uint64_t read_crc = compute_image_crc("ec_test_corrupt.aif", &success);
+    ASSERT_TRUE(success);
+    EXPECT_EQ(read_crc, golden_crc);
+}
+
+/**
+ * @test The user data DDT named by the index is damaged, in its header or in its table, in a single-level DDT and in
+ * the primary table of a multi-level one, compressed or not: it is rebuilt from its parity.
+ */
+TEST_F(ErasureCodingTest, RecoverCorruptedPrimaryDdt)
+{
+    for(const char *options : {"compress=true;deduplicate=false;table_shift=0",
+                               "compress=false;deduplicate=false;table_shift=0",
+                               "compress=true;zstd=true;deduplicate=true;table_shift=0",
+                               "compress=true;deduplicate=false;table_shift=5",
+                               "compress=false;deduplicate=true;table_shift=5"})
+    {
+        SCOPED_TRACE(options);
+
+        uint64_t golden_crc = 0;
+        ASSERT_TRUE(create_ec_image("data/mf2hd.aif", "ec_test_output.aif", 4, 2, &golden_crc, options));
+
+        const std::vector<uint64_t> offsets =
+            IndexedBlockOffsets("ec_test_output.aif", DeDuplicationTable2, kDataTypeUserData);
+        ASSERT_EQ(offsets.size(), 1U);
+
+        // The identifier, the whole header, and the table
+        const struct
+        {
+            uint64_t offset;
+            size_t   count;
+        } damages[] = {{offsets[0], 4}, {offsets[0], sizeof(DdtHeader2)}, {offsets[0] + sizeof(DdtHeader2) + 9, 6}};
+
+        for(const auto &damage : damages)
+        {
+            SCOPED_TRACE(damage.offset);
+            SCOPED_TRACE(damage.count);
+            ASSERT_TRUE(copy_file("ec_test_output.aif", "ec_test_corrupt.aif"));
+            FlipBytes("ec_test_corrupt.aif", damage.offset, damage.count);
+
+            bool           success  = false;
+            const uint64_t read_crc = compute_image_crc("ec_test_corrupt.aif", &success);
+            ASSERT_TRUE(success) << "The image with a damaged DDT could not be opened and read";
+            EXPECT_EQ(read_crc, golden_crc);
+        }
+    }
+}
+
+/**
+ * @test The CD sector prefix and suffix DDTs are protected with the user data one: damaging any of the three leaves
+ * the long sectors readable.
+ */
+TEST_F(ErasureCodingTest, RecoverCorruptedCdPrefixSuffixDdt)
+{
+    const char        *kFilename = "ec_cd_ddt_output.aif";
+    const char        *kDamaged  = "ec_cd_ddt_damaged.aif";
+    constexpr uint64_t kSectors  = 32;
+
+    // Mode 1 sectors with a wrong sync and a wrong ECC, so prefixes and suffixes are stored
+    auto fill = [](uint8_t *sector, const uint64_t address)
+    {
+        for(size_t i = 0; i < 2352; i++) sector[i] = static_cast<uint8_t>(i * 13 + address * 7 + 1);
+    };
+
+    void *ctx = aaruf_create(kFilename, 15 /* CD-ROM */, 2048, kSectors, 0, 0, "deduplicate=false;compress=false",
+                             (const uint8_t *)"gtest_ec", 8, 0, 1, false);
+    ASSERT_NE(ctx, nullptr);
+    ASSERT_EQ(aaruf_set_erasure_coding(ctx, 1 /* RS-Vandermonde */, 4, 2), AARUF_STATUS_OK);
+
+    TrackEntry track{};
+    track.sequence = 1;
+    track.type     = kTrackTypeCdMode1;
+    track.start    = 0;
+    track.end      = static_cast<int64_t>(kSectors) - 1;
+    track.session  = 1;
+    track.flags    = 0x04;
+    ASSERT_EQ(aaruf_set_tracks(ctx, &track, 1), AARUF_STATUS_OK);
+
+    uint8_t sector[2352];
+    for(uint64_t i = 0; i < kSectors; i++)
+    {
+        fill(sector, i);
+        ASSERT_EQ(aaruf_write_sector_long(ctx, i, false, sector, SectorStatusDumped, sizeof(sector)), AARUF_STATUS_OK);
+    }
+
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    const std::vector<uint64_t> offsets = IndexedBlockOffsets(kFilename, DeDuplicationTable2, -1);
+    ASSERT_EQ(offsets.size(), 3U) << "user data, prefix and suffix DDTs";
+
+    for(size_t damaged = 0; damaged < offsets.size() * 2; damaged++)
+    {
+        SCOPED_TRACE(damaged);
+        ASSERT_TRUE(copy_file(kFilename, kDamaged));
+
+        // First the table of each DDT, then the header of each
+        if(damaged < offsets.size())
+            FlipBytes(kDamaged, offsets[damaged] + sizeof(DdtHeader2) + 8, 8);
+        else
+            FlipBytes(kDamaged, offsets[damaged - offsets.size()], sizeof(DdtHeader2));
+
+        ctx = aaruf_open(kDamaged, false, nullptr);
+        ASSERT_NE(ctx, nullptr);
+
+        for(uint64_t i = 0; i < kSectors; i++)
+        {
+            uint8_t  actual[2352];
+            uint32_t length = sizeof(actual);
+            uint8_t  status = 0;
+
+            fill(sector, i);
+            ASSERT_EQ(aaruf_read_sector_long(ctx, i, false, actual, &length, &status), AARUF_STATUS_OK) << i;
+            ASSERT_EQ(length, 2352U);
+            ASSERT_EQ(memcmp(actual, sector, sizeof(sector)), 0) << "long sector " << i;
+        }
+
+        EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    }
+
+    remove(kFilename);
+    remove(kDamaged);
+}

@@ -178,6 +178,55 @@ UT_array *process_index_v3(aaruformat_context *ctx)
 }
 
 /**
+ * @brief Processes a version 3 index block held in memory, as recovered by erasure coding.
+ *
+ * @param ctx Pointer to the aaruformat context: subindexes named by the index are read from its image stream.
+ * @param raw On-disk bytes of the index block: its header followed by its entries.
+ * @param length Size of raw in bytes.
+ *
+ * @return The index entries, or NULL if the block is not a complete version 3 index.
+ */
+UT_array *process_index_v3_from_memory(aaruformat_context *ctx, const uint8_t *raw, const size_t length)
+{
+    UT_array    *index_entries = NULL;
+    IndexHeader3 idx_header;
+
+    if(ctx == NULL || raw == NULL || length < sizeof(IndexHeader3)) return NULL;
+
+    memcpy(&idx_header, raw, sizeof(IndexHeader3));
+
+    if(idx_header.identifier != IndexBlock3 ||
+       idx_header.entries > (length - sizeof(IndexHeader3)) / sizeof(IndexEntry))
+        return NULL;
+
+    const UT_icd index_entry_icd = {sizeof(IndexEntry), NULL, NULL, NULL};
+
+    utarray_new(index_entries, &index_entry_icd);
+
+    if(index_entries == NULL) return NULL;
+
+    for(uint64_t i = 0; i < idx_header.entries; i++)
+    {
+        IndexEntry entry;
+        memcpy(&entry, raw + sizeof(IndexHeader3) + i * sizeof(IndexEntry), sizeof(IndexEntry));
+
+        if(entry.blockType == IndexBlock3)
+        {
+            if(!add_subindex_entries(ctx, index_entries, &entry))
+            {
+                utarray_free(index_entries);
+                return NULL;
+            }
+            continue;
+        }
+
+        utarray_push_back(index_entries, &entry);
+    }
+
+    return index_entries;
+}
+
+/**
  * @brief Adds entries from a subindex block (version 3) to the main index entries array.
  *
  * Recursively reads subindex blocks and appends their entries to the main index entries array.

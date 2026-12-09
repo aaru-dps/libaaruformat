@@ -66,6 +66,7 @@ int32_t   verify_index_v1(aaruformat_context *ctx);
 UT_array *process_index_v2(aaruformat_context *ctx);
 int32_t   verify_index_v2(aaruformat_context *ctx);
 UT_array *process_index_v3(aaruformat_context *ctx);
+UT_array *process_index_v3_from_memory(aaruformat_context *ctx, const uint8_t *raw, size_t length);
 int32_t   verify_index_v3(aaruformat_context *ctx);
 int32_t   process_data_block(aaruformat_context *ctx, IndexEntry *entry);
 int32_t   process_ddt_v1(aaruformat_context *ctx, IndexEntry *entry, bool *found_user_data_ddt);

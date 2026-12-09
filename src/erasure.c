@@ -932,6 +932,66 @@ int32_t ec_recover_raw_block(aaruformat_context *ctx, uint64_t block_offset,
     return result;
 }
 
+/**
+ * Reads a protected block of a group and checks it against the CRC kept in the erasure coding map. A block that
+ * does not match is rebuilt from the other blocks and the parity of its stripe.
+ *
+ * @return AARUF_STATUS_OK with the on-disk bytes of the block as they were written, to be freed by the caller. An
+ *         error when the block is not in the group or cannot be rebuilt.
+ */
+static int32_t ec_read_verified_block(aaruformat_context *ctx, uint64_t block_offset, uint8_t **data, uint32_t *size,
+                                      void *stripes_ptr, uint32_t stripe_count, void *lookup_ptr, uint16_t group_K,
+                                      uint16_t group_M, uint32_t group_shard_size)
+{
+    *data = NULL;
+    *size = 0;
+
+    if(!stripes_ptr || stripe_count == 0) return AARUF_ERROR_CANNOT_READ_BLOCK;
+
+    EcBlockLookupEntry *le = NULL;
+    HASH_FIND(hh, (EcBlockLookupEntry *)lookup_ptr, &block_offset, sizeof(uint64_t), le);
+    if(!le || le->stripe_index >= stripe_count) return AARUF_ERROR_CANNOT_READ_BLOCK;
+
+    const EcReadStripe         *stripe = &((EcReadStripe *)stripes_ptr)[le->stripe_index];
+    const StripeDataBlockEntry *de     = &stripe->data_entries[le->position];
+
+    if(de->onDiskSize > 0 && de->onDiskSize <= group_shard_size)
+    {
+        /* As big as the shard, zero padded: images written before version 1.0 calculated the CRC over all of it */
+        uint8_t *block = (uint8_t *)calloc(1, group_shard_size);
+        if(!block) return AARUF_ERROR_NOT_ENOUGH_MEMORY;
+
+        if(aaruf_fseek(ctx->imageStream, (aaru_off_t)de->offset, SEEK_SET) == 0 &&
+           fread(block, de->onDiskSize, 1, ctx->imageStream) == 1 &&
+           (aaruf_crc64_data(block, de->onDiskSize) == de->shardCrc64 ||
+            aaruf_crc64_data(block, group_shard_size) == de->shardCrc64))
+        {
+            *data = block;
+            *size = de->onDiskSize;
+            return AARUF_STATUS_OK;
+        }
+
+        free(block);
+    }
+
+    TRACE("Block at offset %" PRIu64 " is damaged, recovering it with erasure coding", block_offset);
+    return ec_recover_raw_block(ctx, block_offset, data, size, stripes_ptr, stripe_count, lookup_ptr, group_K,
+                                group_M, group_shard_size);
+}
+
+int32_t ec_read_index_block(aaruformat_context *ctx, uint64_t block_offset, uint8_t **data, uint32_t *size)
+{
+    return ec_read_verified_block(ctx, block_offset, data, size, ctx->ec_index_stripes, ctx->ec_index_stripe_count,
+                                  ctx->ec_index_block_lookup, ctx->ec_index_K, ctx->ec_index_M,
+                                  ctx->ec_index_shard_size);
+}
+
+int32_t ec_read_ddt_primary_block(aaruformat_context *ctx, uint64_t block_offset, uint8_t **data, uint32_t *size)
+{
+    return ec_read_verified_block(ctx, block_offset, data, size, ctx->ec_ddtp_stripes, ctx->ec_ddtp_stripe_count,
+                                  ctx->ec_ddtp_block_lookup, ctx->ec_ddtp_K, ctx->ec_ddtp_M, ctx->ec_ddtp_shard_size);
+}
+
 int32_t ec_recover_meta_block(aaruformat_context *ctx, uint64_t block_offset,
                               uint8_t **recovered_data, uint32_t *recovered_size)
 {
@@ -948,6 +1008,31 @@ int32_t ec_recover_ddt_block(aaruformat_context *ctx, uint64_t block_offset,
     return ec_recover_raw_block(ctx, block_offset, recovered_data, recovered_size,
                                 ctx->ec_ddt_stripes, ctx->ec_ddt_stripe_count, ctx->ec_ddt_block_lookup,
                                 ctx->ec_ddt_K, ctx->ec_ddt_M, ctx->ec_ddt_shard_size);
+}
+
+/** Frees the stripes and the block lookup of a group read from the erasure coding map. */
+static void ec_free_read_group(void **stripes_field, uint32_t *count_field, void **lookup_field)
+{
+    if(*stripes_field)
+    {
+        EcReadStripe *stripes = (EcReadStripe *)*stripes_field;
+        for(uint32_t i = 0; i < *count_field; i++)
+        {
+            free(stripes[i].data_entries);
+            free(stripes[i].parity_offsets);
+        }
+        free(stripes);
+        *stripes_field = NULL;
+    }
+    *count_field = 0;
+
+    if(*lookup_field)
+    {
+        EcBlockLookupEntry *root = (EcBlockLookupEntry *)*lookup_field;
+        EcBlockLookupEntry *entry, *tmp;
+        HASH_ITER(hh, root, entry, tmp) { HASH_DEL(root, entry); free(entry); }
+        *lookup_field = NULL;
+    }
 }
 
 /**
@@ -1061,6 +1146,9 @@ void ec_free(aaruformat_context *ctx)
         HASH_ITER(hh, root, entry, tmp) { HASH_DEL(root, entry); free(entry); }
         ctx->ec_ddt_block_lookup = NULL;
     }
+
+    ec_free_read_group(&ctx->ec_ddtp_stripes, &ctx->ec_ddtp_stripe_count, &ctx->ec_ddtp_block_lookup);
+    ec_free_read_group(&ctx->ec_index_stripes, &ctx->ec_index_stripe_count, &ctx->ec_index_block_lookup);
 
     ctx->ec_recovery_available = false;
 }
@@ -1237,10 +1325,57 @@ void ec_load_ecmb(aaruformat_context *ctx)
             data_stripes            = grp_stripes;
             data_stripe_count       = group.stripeCount;
         }
-        else if(group.groupType == kECGroupDdtSecondary)
+        else if(group.groupType == kECGroupDdtSecondary || group.groupType == kECGroupMetadata ||
+                group.groupType == kECGroupDdtPrimary || group.groupType == kECGroupIndex)
         {
-            /* Store DDT-secondary group for recovery of secondary DDT subtables */
-            EcBlockLookupEntry *ddt_lookup_root = (EcBlockLookupEntry *)ctx->ec_ddt_block_lookup;
+            /* Keep the group to recover its blocks: secondary DDT tables, metadata blocks (media tags, tracks,
+             * checksums, etc.), DDT blocks named by the index, or the index itself */
+            void    **stripes_field;
+            void    **lookup_field;
+            uint32_t *count_field, *shard_field;
+            uint16_t *k_field, *m_field;
+
+            if(group.groupType == kECGroupDdtSecondary)
+            {
+                stripes_field = &ctx->ec_ddt_stripes; lookup_field = &ctx->ec_ddt_block_lookup;
+                count_field = &ctx->ec_ddt_stripe_count; shard_field = &ctx->ec_ddt_shard_size;
+                k_field = &ctx->ec_ddt_K; m_field = &ctx->ec_ddt_M;
+            }
+            else if(group.groupType == kECGroupMetadata)
+            {
+                stripes_field = &ctx->ec_meta_stripes; lookup_field = &ctx->ec_meta_block_lookup;
+                count_field = &ctx->ec_meta_stripe_count; shard_field = &ctx->ec_meta_shard_size;
+                k_field = &ctx->ec_meta_K; m_field = &ctx->ec_meta_M;
+            }
+            else if(group.groupType == kECGroupDdtPrimary)
+            {
+                stripes_field = &ctx->ec_ddtp_stripes; lookup_field = &ctx->ec_ddtp_block_lookup;
+                count_field = &ctx->ec_ddtp_stripe_count; shard_field = &ctx->ec_ddtp_shard_size;
+                k_field = &ctx->ec_ddtp_K; m_field = &ctx->ec_ddtp_M;
+            }
+            else
+            {
+                stripes_field = &ctx->ec_index_stripes; lookup_field = &ctx->ec_index_block_lookup;
+                count_field = &ctx->ec_index_stripe_count; shard_field = &ctx->ec_index_shard_size;
+                k_field = &ctx->ec_index_K; m_field = &ctx->ec_index_M;
+            }
+
+            if(*stripes_field != NULL)
+            {
+                /* A group type must appear once: ignore a second one */
+                if(grp_stripes)
+                {
+                    for(uint32_t s = 0; s < group.stripeCount; s++)
+                    {
+                        free(grp_stripes[s].data_entries);
+                        free(grp_stripes[s].parity_offsets);
+                    }
+                    free(grp_stripes);
+                }
+                continue;
+            }
+
+            EcBlockLookupEntry *group_lookup_root = NULL;
             if(grp_stripes)
             {
                 for(uint32_t s = 0; s < group.stripeCount; s++)
@@ -1253,47 +1388,21 @@ void ec_load_ecmb(aaruformat_context *ctx)
                         le->block_offset = grp_stripes[s].data_entries[k].offset;
                         le->stripe_index = s;
                         le->position     = k;
-                        HASH_ADD(hh, ddt_lookup_root, block_offset, sizeof(uint64_t), le);
+                        HASH_ADD(hh, group_lookup_root, block_offset, sizeof(uint64_t), le);
                     }
                 }
             }
-            ctx->ec_ddt_stripes      = grp_stripes;
-            ctx->ec_ddt_stripe_count = group.stripeCount;
-            ctx->ec_ddt_K            = group.K;
-            ctx->ec_ddt_M            = group.M;
-            ctx->ec_ddt_shard_size   = group.shardSize;
-            ctx->ec_ddt_block_lookup = ddt_lookup_root;
-        }
-        else if(group.groupType == kECGroupMetadata)
-        {
-            /* Store metadata group for recovery of media tags, tracks, checksums, etc. */
-            EcBlockLookupEntry *meta_lookup_root = (EcBlockLookupEntry *)ctx->ec_meta_block_lookup;
-            if(grp_stripes)
-            {
-                for(uint32_t s = 0; s < group.stripeCount; s++)
-                {
-                    if(!grp_stripes[s].data_entries) continue;
-                    for(uint16_t k = 0; k < grp_stripes[s].actual_k; k++)
-                    {
-                        EcBlockLookupEntry *le = (EcBlockLookupEntry *)calloc(1, sizeof(EcBlockLookupEntry));
-                        if(!le) break;
-                        le->block_offset = grp_stripes[s].data_entries[k].offset;
-                        le->stripe_index = s;
-                        le->position     = k;
-                        HASH_ADD(hh, meta_lookup_root, block_offset, sizeof(uint64_t), le);
-                    }
-                }
-            }
-            ctx->ec_meta_stripes      = grp_stripes;
-            ctx->ec_meta_stripe_count = group.stripeCount;
-            ctx->ec_meta_K            = group.K;
-            ctx->ec_meta_M            = group.M;
-            ctx->ec_meta_shard_size   = group.shardSize;
-            ctx->ec_meta_block_lookup = meta_lookup_root;
+
+            *stripes_field = grp_stripes;
+            *count_field   = group.stripeCount;
+            *k_field       = group.K;
+            *m_field       = group.M;
+            *shard_field   = group.shardSize;
+            *lookup_field  = group_lookup_root;
         }
         else
         {
-            /* For DDT/index groups, free for now (recovery handled by replicas). */
+            /* Unknown group type */
             if(grp_stripes)
             {
                 for(uint32_t s = 0; s < group.stripeCount; s++)
@@ -1312,7 +1421,10 @@ void ec_load_ecmb(aaruformat_context *ctx)
     ctx->ec_read_stripe_count  = data_stripe_count;
     ctx->ec_block_lookup       = lookup_root;
     ctx->ec_recovery_available = (data_stripes != NULL && data_stripe_count > 0) ||
-                                 (ctx->ec_meta_stripes != NULL && ctx->ec_meta_stripe_count > 0);
+                                 (ctx->ec_meta_stripes != NULL && ctx->ec_meta_stripe_count > 0) ||
+                                 (ctx->ec_ddt_stripes != NULL && ctx->ec_ddt_stripe_count > 0) ||
+                                 (ctx->ec_ddtp_stripes != NULL && ctx->ec_ddtp_stripe_count > 0) ||
+                                 (ctx->ec_index_stripes != NULL && ctx->ec_index_stripe_count > 0);
 
     /* Create RS codec for decoding */
     if(ctx->ec_recovery_available && !ctx->ec_rs_ctx)
