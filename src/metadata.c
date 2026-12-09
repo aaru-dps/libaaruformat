@@ -274,7 +274,7 @@ AARU_EXPORT int32_t AARU_CALL aaruf_get_cicm_metadata(const void *context, uint8
         return AARUF_ERROR_CANNOT_READ_BLOCK;
     }
 
-    if(*length < ctx->cicm_block_header.length)
+    if(buffer == NULL || *length < ctx->cicm_block_header.length)
     {
         TRACE("Buffer too small for CICM XML metadata, required %u bytes", ctx->cicm_block_header.length);
         *length = ctx->cicm_block_header.length;
@@ -430,7 +430,7 @@ AARU_EXPORT int32_t AARU_CALL aaruf_get_aaru_json_metadata(const void *context, 
         return AARUF_ERROR_CANNOT_READ_BLOCK;
     }
 
-    if(*length < ctx->json_block_header.length)
+    if(buffer == NULL || *length < ctx->json_block_header.length)
     {
         TRACE("Buffer too small for Aaru metadata JSON, required %u bytes", ctx->json_block_header.length);
         *length = ctx->json_block_header.length;

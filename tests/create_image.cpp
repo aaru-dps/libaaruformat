@@ -1878,6 +1878,35 @@ TEST(CreateImageChecksums, Blake3IsReadBack)
     remove(kFilename);
 }
 
+/// Asking for the size of the JSON metadata with no buffer gives the size, whatever length is passed.
+TEST(CreateImageMetadata, JsonSizeQueryWithoutBuffer)
+{
+    const char *kFilename = "test_json_size.aif";
+    void       *ctx       = aaruf_create(kFilename, 1, 512, 4, 0, 0, "deduplicate=false;compress=false",
+                                         reinterpret_cast<const uint8_t *>("gtest"), 5, 0, 0, false);
+    ASSERT_NE(ctx, nullptr);
+
+    uint8_t json[] = "{\"a\":1}";
+    ASSERT_EQ(aaruf_set_aaru_json_metadata(ctx, json, sizeof(json) - 1), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+
+    size_t length = 1024;
+    EXPECT_EQ(aaruf_get_aaru_json_metadata(ctx, nullptr, &length), AARUF_ERROR_BUFFER_TOO_SMALL);
+    EXPECT_EQ(length, sizeof(json) - 1);
+
+    uint8_t buffer[64];
+    length = sizeof(buffer);
+    ASSERT_EQ(aaruf_get_aaru_json_metadata(ctx, buffer, &length), AARUF_STATUS_OK);
+    ASSERT_EQ(length, sizeof(json) - 1);
+    EXPECT_EQ(memcmp(buffer, json, length), 0);
+
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}
+
 /// The user sector count does not include negative nor overflow sectors, while writing and after reopening.
 TEST(CreateImageSectorCount, UserSectorsExcludeNegativeAndOverflow)
 {
