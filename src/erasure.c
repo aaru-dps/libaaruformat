@@ -448,13 +448,18 @@ static void ec_write_batch_parity(aaruformat_context *ctx,
     if(block_count == 0) return;
 
     const uint16_t M = ctx->ec_M;
-    uint16_t actual_k = (uint16_t)(block_count > (uint32_t)(255 - M) ? 255 - M : block_count);
+
+    /* A stripe holds at most 255 shards, parity included: GF(2^8) has no more evaluation points. A group with more
+     * blocks than fit in one stripe is split in consecutive stripes of K blocks, the last one possibly partial.
+     * All use the same RS(K, M) code: the positions a partial stripe does not use are all-zero shards. */
+    const uint16_t K = (uint16_t)(block_count > (uint32_t)(255 - M) ? 255 - M : block_count);
+    const uint32_t stripe_count = (block_count + K - 1) / K;
 
     uint32_t shard_size = 0;
-    for(uint32_t i = 0; i < actual_k; i++)
+    for(uint32_t i = 0; i < block_count; i++)
         if(sizes[i] > shard_size) shard_size = sizes[i];
 
-    rs_context *rs = rs_create(actual_k, M);
+    rs_context *rs = rs_create(K, M);
     if(!rs) return;
 
     uint8_t **parity = (uint8_t **)calloc(M, sizeof(uint8_t *));
@@ -465,70 +470,87 @@ static void ec_write_batch_parity(aaruformat_context *ctx,
         if(!parity[m]) { for(uint16_t j = 0; j < m; j++) free(parity[j]); free(parity); rs_free(rs); return; }
     }
 
-    size_t desc_size = sizeof(uint16_t) + (size_t)actual_k * sizeof(StripeDataBlockEntry) +
-                       (size_t)M * sizeof(StripeParityBlockEntry);
+    size_t desc_size = (size_t)stripe_count * (sizeof(uint16_t) + (size_t)M * sizeof(StripeParityBlockEntry)) +
+                       (size_t)block_count * sizeof(StripeDataBlockEntry);
     uint8_t *desc = (uint8_t *)calloc(1, desc_size);
-    if(!desc) { for(uint16_t m = 0; m < M; m++) free(parity[m]); free(parity); rs_free(rs); return; }
+    uint8_t *shard_buf = (uint8_t *)calloc(1, shard_size);
+    if(!desc || !shard_buf)
+    {
+        free(desc); free(shard_buf);
+        for(uint16_t m = 0; m < M; m++) free(parity[m]);
+        free(parity); rs_free(rs);
+        return;
+    }
 
     uint8_t *dp = desc;
-    memcpy(dp, &actual_k, sizeof(uint16_t)); dp += sizeof(uint16_t);
+    uint64_t alignment_mask = (1ULL << ctx->user_data_ddt_header.blockAlignmentShift) - 1;
 
-    uint8_t *shard_buf = (uint8_t *)calloc(1, shard_size);
-    if(!shard_buf) { free(desc); for(uint16_t m = 0; m < M; m++) free(parity[m]); free(parity); rs_free(rs); return; }
-
-    for(uint16_t k = 0; k < actual_k; k++)
+    for(uint32_t stripe = 0; stripe < stripe_count; stripe++)
     {
-        memset(shard_buf, 0, shard_size);
-        aaruf_fseek(ctx->imageStream, (aaru_off_t)offsets[k], SEEK_SET);
-        uint32_t read_size = sizes[k] > shard_size ? shard_size : sizes[k];
-        fread(shard_buf, read_size, 1, ctx->imageStream);
+        const uint32_t first    = stripe * K;
+        const uint16_t actual_k = (uint16_t)(block_count - first > K ? K : block_count - first);
 
-        /* Over the on-disk bytes of the block only, not over the zero padding of the shard */
-        uint64_t shard_crc = aaruf_crc64_data(shard_buf, read_size);
+        memcpy(dp, &actual_k, sizeof(uint16_t)); dp += sizeof(uint16_t);
 
-        StripeDataBlockEntry entry;
-        entry.offset = offsets[k]; entry.onDiskSize = sizes[k]; entry.shardCrc64 = shard_crc;
-        memcpy(dp, &entry, sizeof(StripeDataBlockEntry)); dp += sizeof(StripeDataBlockEntry);
+        for(uint16_t m = 0; m < M; m++) memset(parity[m], 0, shard_size);
+
+        /* Largest block of this stripe: parity beyond it is zero and is not written */
+        uint32_t stripe_size = 0;
+
+        for(uint16_t k = 0; k < actual_k; k++)
+        {
+            const uint32_t read_size = sizes[first + k];
+            if(read_size > stripe_size) stripe_size = read_size;
+
+            memset(shard_buf, 0, shard_size);
+            aaruf_fseek(ctx->imageStream, (aaru_off_t)offsets[first + k], SEEK_SET);
+            fread(shard_buf, read_size, 1, ctx->imageStream);
+
+            /* Over the on-disk bytes of the block only, not over the zero padding of the shard */
+            uint64_t shard_crc = aaruf_crc64_data(shard_buf, read_size);
+
+            StripeDataBlockEntry entry;
+            entry.offset = offsets[first + k]; entry.onDiskSize = sizes[first + k]; entry.shardCrc64 = shard_crc;
+            memcpy(dp, &entry, sizeof(StripeDataBlockEntry)); dp += sizeof(StripeDataBlockEntry);
+
+            for(uint16_t m = 0; m < M; m++)
+            {
+                uint8_t coeff = rs_get_coefficient(rs, m, k);
+                rs_encode_incremental(coeff, shard_buf, parity[m], shard_size);
+            }
+        }
 
         for(uint16_t m = 0; m < M; m++)
         {
-            uint8_t coeff = rs_get_coefficient(rs, m, k);
-            rs_encode_incremental(coeff, shard_buf, parity[m], shard_size);
+            BlockHeader ph;
+            memset(&ph, 0, sizeof(ph));
+            ph.identifier = DataBlock; ph.type = parity_data_type;
+            ph.compression = kCompressionNone;
+            ph.length = stripe_size; ph.cmpLength = stripe_size;
+            ph.crc64 = aaruf_crc64_data(parity[m], stripe_size); ph.cmpCrc64 = ph.crc64;
+
+            aaruf_fseek(ctx->imageStream, 0, SEEK_END);
+            uint64_t po = ((uint64_t)aaruf_ftell(ctx->imageStream) + alignment_mask) & ~alignment_mask;
+            aaruf_fseek(ctx->imageStream, (aaru_off_t)po, SEEK_SET);
+            fwrite(&ph, sizeof(BlockHeader), 1, ctx->imageStream);
+            fwrite(parity[m], stripe_size, 1, ctx->imageStream);
+
+            StripeParityBlockEntry pe; pe.offset = po;
+            memcpy(dp, &pe, sizeof(StripeParityBlockEntry)); dp += sizeof(StripeParityBlockEntry);
+
+            IndexEntry ie = {.blockType = DataBlock, .dataType = parity_data_type, .offset = po};
+            utarray_push_back(ctx->index_entries, &ie);
+            ctx->dirty_index_block = true;
         }
     }
+
     free(shard_buf);
-
-    /* max_block_size = largest actual on-disk block in this stripe.
-     * Only write this many parity bytes — the rest is guaranteed zero. */
-    uint64_t alignment_mask = (1ULL << ctx->user_data_ddt_header.blockAlignmentShift) - 1;
-    for(uint16_t m = 0; m < M; m++)
-    {
-        BlockHeader ph;
-        memset(&ph, 0, sizeof(ph));
-        ph.identifier = DataBlock; ph.type = parity_data_type;
-        ph.compression = kCompressionNone;
-        ph.length = shard_size; ph.cmpLength = shard_size;
-        ph.crc64 = aaruf_crc64_data(parity[m], shard_size); ph.cmpCrc64 = ph.crc64;
-
-        aaruf_fseek(ctx->imageStream, 0, SEEK_END);
-        uint64_t po = ((uint64_t)aaruf_ftell(ctx->imageStream) + alignment_mask) & ~alignment_mask;
-        aaruf_fseek(ctx->imageStream, (aaru_off_t)po, SEEK_SET);
-        fwrite(&ph, sizeof(BlockHeader), 1, ctx->imageStream);
-        fwrite(parity[m], shard_size, 1, ctx->imageStream);
-
-        StripeParityBlockEntry pe; pe.offset = po;
-        memcpy(dp, &pe, sizeof(StripeParityBlockEntry)); dp += sizeof(StripeParityBlockEntry);
-
-        IndexEntry ie = {.blockType = DataBlock, .dataType = parity_data_type, .offset = po};
-        utarray_push_back(ctx->index_entries, &ie);
-        ctx->dirty_index_block = true;
-        free(parity[m]);
-    }
+    for(uint16_t m = 0; m < M; m++) free(parity[m]);
     free(parity); rs_free(rs);
 
     memset(out_group, 0, sizeof(StripeGroupDescriptor));
-    out_group->groupType = group_type; out_group->K = actual_k; out_group->M = M;
-    out_group->shardSize = shard_size; out_group->stripeCount = 1; out_group->interleaveDepth = 1;
+    out_group->groupType = group_type; out_group->K = K; out_group->M = M;
+    out_group->shardSize = shard_size; out_group->stripeCount = stripe_count; out_group->interleaveDepth = 1;
     *out_desc = desc; *out_desc_len = desc_size;
 }
 
@@ -664,7 +686,7 @@ void ec_finalize(aaruformat_context *ctx)
             count++;
         }
 
-        if(count > 0 && count <= (uint32_t)(255 - M))
+        if(count > 0)
         {
             uint64_t *off = (uint64_t *)malloc(count * sizeof(uint64_t));
             uint32_t *sz  = (uint32_t *)calloc(count, sizeof(uint32_t));

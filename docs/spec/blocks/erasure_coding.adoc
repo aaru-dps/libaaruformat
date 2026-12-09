@@ -108,9 +108,9 @@ typedef struct StripeGroupDescriptor
 |===
 |Value |Name |Description
 |0 |Data |User data blocks (DBLK with DataType=UserData). Consecutive stripe assignment.
-|1 |DDT-Secondary |Secondary DDT subtables. Batch parity at finalization.
+|1 |DDT-Secondary |Secondary DDT subtables. Batch parity at finalization, in as many stripes as needed.
 |2 |DDT-Primary |Primary DDT block. Batch parity (K=1 typical, producing M replicas).
-|3 |Metadata |All non-data, non-DDT, non-index blocks: media tags (DBLK with non-UserData types), TracksBlock, ChecksumBlock, GeometryBlock, MetadataBlock, DumpHardwareBlock, CicmBlock, AaruMetadataJsonBlock, etc. Single batch stripe at finalization.
+|3 |Metadata |All non-data, non-DDT, non-index blocks: media tags (DBLK with non-UserData types), TracksBlock, ChecksumBlock, GeometryBlock, MetadataBlock, DumpHardwareBlock, CicmBlock, AaruMetadataJsonBlock, etc. Batch parity at finalization, in as many stripes as needed.
 |4 |Index |Index block. Batch parity (K=1, producing M replicas)—strongest protection for this critical structure.
 |===
 
@@ -174,6 +174,13 @@ Remaining blocks    → Last stripe (partial, actualK < K)
 This produces at most one partial stripe at the end, giving correct M/K overhead regardless of image size.
 
 NOTE: Interleaved (round-robin) assignment (`block i → slot i mod K`) was considered but rejected because it produces K partial stripes for images with fewer than K² blocks, resulting in overhead far exceeding the intended M/K ratio.
+
+==== Stripe Assignment (Batch Groups)
+
+The blocks of the DDT-Secondary and Metadata groups are assigned to stripes when the image is closed.
+A stripe cannot hold more than 255 shards, parity included, so `K` is the number of blocks of the group, limited to `255 - M`.
+A group with more blocks than that is split in consecutive stripes of `K` blocks, the last one possibly partial (`actualK < K`), as in the data group.
+Every stripe of the group uses the same RS(K, M) code and the `shardSize` of the group, the size of its biggest block: the positions a partial stripe does not use are all-zero shards.
 
 ==== Shard Size and Parity Sizing
 

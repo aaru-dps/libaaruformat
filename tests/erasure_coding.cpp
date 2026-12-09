@@ -765,3 +765,79 @@ TEST_F(ErasureCodingTest, RecoverCorruptedSecondaryDdtAmongDifferentSizes)
     remove(kFilename);
     remove(kDamaged);
 }
+
+/**
+ * @test A stripe holds at most 255 shards. An image with more secondary DDT tables than fit in one stripe protects
+ * them in several: a damaged table of any stripe is recovered, and so is one damaged table in each stripe at once.
+ */
+TEST_F(ErasureCodingTest, RecoverSecondaryDdtBeyondOneStripe)
+{
+    const char        *kFilename = "ec_ddt_many_output.aif";
+    const char        *kDamaged  = "ec_ddt_many_damaged.aif";
+    constexpr uint64_t kSectors  = 6000;  // 375 tables of 16 sectors: one full stripe of 254 and a partial one
+
+    auto fill = [](uint8_t *sector, const uint64_t address)
+    {
+        uint32_t state = static_cast<uint32_t>(address) * 2654435761U + 11;
+        for(size_t i = 0; i < 512; i++)
+        {
+            state     = state * 1103515245U + 12345U;
+            sector[i] = static_cast<uint8_t>(state >> 16);
+        }
+    };
+
+    void *ctx = aaruf_create(kFilename, 1, 512, kSectors, 0, 0, "deduplicate=false;compress=true;table_shift=4",
+                             (const uint8_t *)"gtest_ec", 8, 0, 1, false);
+    ASSERT_NE(ctx, nullptr);
+    ASSERT_EQ(aaruf_set_erasure_coding(ctx, 1 /* RS-Vandermonde */, 4, 1), AARUF_STATUS_OK);
+
+    uint8_t sector[512];
+    for(uint64_t i = 0; i < kSectors; i++)
+    {
+        fill(sector, i);
+        ASSERT_EQ(aaruf_write_sector(ctx, i, false, sector, SectorStatusDumped, sizeof(sector)), AARUF_STATUS_OK);
+    }
+
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    const std::vector<uint64_t> offsets = IndexedBlockOffsets(kFilename, DeDuplicationTableSecondary, -1);
+    ASSERT_EQ(offsets.size(), kSectors / 16);
+
+    auto expect_all_sectors = [&](const char *path)
+    {
+        void *image = aaruf_open(path, false, nullptr);
+        ASSERT_NE(image, nullptr);
+
+        for(uint64_t i = 0; i < kSectors; i++)
+        {
+            uint8_t  actual[512];
+            uint8_t  expected[512];
+            uint32_t length = sizeof(actual);
+            uint8_t  status = 0xFF;
+
+            fill(expected, i);
+            ASSERT_EQ(aaruf_read_sector(image, i, false, actual, &length, &status), AARUF_STATUS_OK) << "sector " << i;
+            ASSERT_EQ(memcmp(actual, expected, sizeof(expected)), 0) << "sector " << i;
+        }
+
+        EXPECT_EQ(aaruf_close(image), AARUF_STATUS_OK);
+    };
+
+    // The first and last table of each stripe, and one in the middle of each
+    for(const size_t damaged : {size_t{0}, size_t{100}, size_t{253}, size_t{254}, size_t{300}, offsets.size() - 1})
+    {
+        SCOPED_TRACE(damaged);
+        ASSERT_TRUE(copy_file(kFilename, kDamaged));
+        FlipBytes(kDamaged, offsets[damaged] + sizeof(DdtHeader2) + 6, 4);
+        expect_all_sectors(kDamaged);
+    }
+
+    // One table of each stripe at once: each stripe has its own parity
+    ASSERT_TRUE(copy_file(kFilename, kDamaged));
+    FlipBytes(kDamaged, offsets[7] + sizeof(DdtHeader2) + 6, 4);
+    FlipBytes(kDamaged, offsets[330] + sizeof(DdtHeader2) + 6, 4);
+    expect_all_sectors(kDamaged);
+
+    remove(kFilename);
+    remove(kDamaged);
+}
