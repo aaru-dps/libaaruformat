@@ -91,7 +91,8 @@ AARU_EXPORT void AARU_CALL aaruf_spamsum_free(spamsum_ctx *ctx)
 
 #define ROLL_SUM(ctx)    ((ctx)->roll.h1 + (ctx)->roll.h2 + (ctx)->roll.h3)
 #define SUM_HASH(c, h)   (((h) * HASH_PRIME) ^ (c));
-#define SSDEEP_BS(index) (MIN_BLOCKSIZE << (index))
+// Unsigned: the block size of the last block hash (3 << 30) does not fit in a signed 32-bit integer
+#define SSDEEP_BS(index) ((uint32_t)MIN_BLOCKSIZE << (index))
 
 AARU_LOCAL inline void fuzzy_engine_step(spamsum_ctx *ctx, uint8_t c)
 {
