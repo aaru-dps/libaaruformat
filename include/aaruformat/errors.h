@@ -150,6 +150,20 @@ static inline const char *aaruformat_error_string(int code)
             return "Cannot write block data";
         case AARUF_ERROR_CANNOT_SET_DDT_ENTRY:
             return "Cannot set DDT entry";
+        case AARUF_ERROR_INCORRECT_DATA_SIZE:
+            return "Incorrect data size";
+        case AARUF_ERROR_INVALID_TAG:
+            return "Invalid tag";
+        case AARUF_ERROR_TAPE_FILE_NOT_FOUND:
+            return "Tape file not found";
+        case AARUF_ERROR_TAPE_PARTITION_NOT_FOUND:
+            return "Tape partition not found";
+        case AARUF_ERROR_METADATA_NOT_PRESENT:
+            return "Metadata not present";
+        case AARUF_ERROR_INVALID_SECTOR_LENGTH:
+            return "Invalid sector length";
+        case AARUF_ERROR_FLUX_DATA_NOT_FOUND:
+            return "Flux data not found";
         case AARUF_ERROR_INCOMPATIBLE_FEATURES:
             return "Image requires unsupported features";
         case AARUF_ERROR_CANNOT_ENCRYPT_SECTOR:
