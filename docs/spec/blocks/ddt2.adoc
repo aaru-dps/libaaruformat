@@ -40,7 +40,7 @@ typedef struct DdtHeader2
 |uint32_t
 |4 bytes
 |identifier
-|The deduplication table identifier, always `DDT2` or `DDTS`. The first level of a table is always `DDT2` and its presence is mandatory. Subtables will have `DDTS`
+|The deduplication table identifier, always `DDT2` or `DDTS`. The first level of a table is always `DDT2` and its presence is mandatory in a table. Subtables will have `DDTS`
 
 NOTE: An early alpha implementation incorrectly used identifier `0x53545444` (`TDTS`) instead of `0x53544444` (`DDTS`) for secondary tables.
 Readers *SHOULD* accept `0x53545444` as equivalent to `DDTS` for backward compatibility.

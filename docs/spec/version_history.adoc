@@ -130,4 +130,6 @@ Rework the flux workflow.
 Blu-ray twin sectors keep their EDC with the Blu-ray data type.
 
 Erasure coding groups of more than 255 - M blocks use several stripes.
+
+An image has user data, flux data, or both: the deduplication table of type `UserData` is not mandatory in an image with flux data, and an image with neither is invalid.
 |===
