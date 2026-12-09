@@ -1907,6 +1907,32 @@ TEST(CreateImageMetadata, JsonSizeQueryWithoutBuffer)
     remove(kFilename);
 }
 
+/// Very small blocks do not compress: LZMA makes them bigger, which must not write past the buffer given to it.
+TEST(CreateImageSectors, TinyBlocksWithLzma)
+{
+    const char *kFilename = "test_tiny_lzma.aif";
+    void       *ctx       = aaruf_create(kFilename, 60 /* BD-ROM */, 2048, 1, 0, 0, "deduplicate=false;compress=true",
+                                         reinterpret_cast<const uint8_t *>("gtest"), 5, 0, 0, false);
+    ASSERT_NE(ctx, nullptr);
+
+    uint8_t sector[2052];
+    for(size_t i = 0; i < sizeof(sector); i++) sector[i] = static_cast<uint8_t>(i * 151 + 3);
+    ASSERT_EQ(aaruf_write_sector_long(ctx, 0, false, sector, SectorStatusDumped, sizeof(sector)), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+
+    uint8_t  read_back[2052];
+    uint32_t length = sizeof(read_back);
+    uint8_t  status = 0;
+    ASSERT_EQ(aaruf_read_sector_long(ctx, 0, false, read_back, &length, &status), AARUF_STATUS_OK);
+    ASSERT_EQ(length, sizeof(sector));
+    EXPECT_EQ(memcmp(read_back, sector, sizeof(sector)), 0);
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}
+
 /// The header of a secondary DDT table gives the number of blocks of the media, as the primary one does.
 TEST(CreateImageDdt, SecondaryTableHeaderHasMediaBlocks)
 {

@@ -290,7 +290,7 @@ static int32_t write_single_level_ddt(aaruformat_context *ctx)
         }
         else
         {
-            dst_size          = (size_t)ctx->user_data_ddt_header.length * 2 * 2;
+            dst_size          = (size_t)ctx->user_data_ddt_header.length * 2;  // The size of the buffer
             size_t props_size = LZMA_PROPERTIES_LENGTH;
             aaruf_lzma_encode_buffer(cmp_buffer, &dst_size, (uint8_t *)ctx->user_data_ddt2,
                                      ctx->user_data_ddt_header.length, lzma_properties, &props_size, 9,
@@ -817,7 +817,7 @@ static void write_mode2_subheaders_block(aaruformat_context *ctx)
         }
         else
         {
-            dst_size          = (size_t)subheaders_block.length * 2 * 2;
+            dst_size          = (size_t)subheaders_block.length * 2;  // The size of the buffer
             size_t props_size = LZMA_PROPERTIES_LENGTH;
             aaruf_lzma_encode_buffer(buffer, &dst_size, ctx->mode2_subheaders, subheaders_block.length, lzma_properties,
                                      &props_size, 9, ctx->lzma_dict_size, 4, 0, 2, 273, LZMA_THREADS(ctx));
@@ -961,7 +961,7 @@ static void write_sector_prefix(aaruformat_context *ctx)
         }
         else
         {
-            dst_size          = (size_t)prefix_block.length * 2 * 2;
+            dst_size          = (size_t)prefix_block.length * 2;  // The size of the buffer
             size_t props_size = LZMA_PROPERTIES_LENGTH;
             aaruf_lzma_encode_buffer(buffer, &dst_size, ctx->sector_prefix, prefix_block.length, lzma_properties,
                                      &props_size, 9, ctx->lzma_dict_size, 4, 0, 2, 273, LZMA_THREADS(ctx));
@@ -1114,7 +1114,7 @@ static void write_sector_suffix(aaruformat_context *ctx)
         }
         else
         {
-            dst_size          = (size_t)suffix_block.length * 2 * 2;
+            dst_size          = (size_t)suffix_block.length * 2;  // The size of the buffer
             size_t props_size = LZMA_PROPERTIES_LENGTH;
             aaruf_lzma_encode_buffer(buffer, &dst_size, ctx->sector_suffix, suffix_block.length, lzma_properties,
                                      &props_size, 9, ctx->lzma_dict_size, 4, 0, 2, 273, LZMA_THREADS(ctx));
@@ -1274,7 +1274,7 @@ static void write_sector_prefix_ddt(aaruformat_context *ctx)
         }
         else
         {
-            dst_size          = (size_t)ddt_header2.length * 2 * 2;
+            dst_size          = (size_t)ddt_header2.length * 2;  // The size of the buffer
             size_t props_size = LZMA_PROPERTIES_LENGTH;
             aaruf_lzma_encode_buffer(buffer, &dst_size, (uint8_t *)ctx->sector_prefix_ddt2, ddt_header2.length,
                                      lzma_properties, &props_size, 9, ctx->lzma_dict_size, 4, 0, 2, 273,
@@ -1451,7 +1451,7 @@ static void write_sector_suffix_ddt(aaruformat_context *ctx)
         }
         else
         {
-            dst_size          = (size_t)ddt_header2.length * 2 * 2;
+            dst_size          = (size_t)ddt_header2.length * 2;  // The size of the buffer
             size_t props_size = LZMA_PROPERTIES_LENGTH;
             aaruf_lzma_encode_buffer(buffer, &dst_size, (uint8_t *)ctx->sector_suffix_ddt2, ddt_header2.length,
                                      lzma_properties, &props_size, 9, ctx->lzma_dict_size, 4, 0, 2, 273,
@@ -2014,7 +2014,7 @@ static void write_dvd_long_sector_blocks(aaruformat_context *ctx)
             }
             else
             {
-                dst_size          = (size_t)id_block.length * 2 * 2;
+                dst_size          = (size_t)id_block.length * 2;  // The size of the buffer
                 size_t props_size = LZMA_PROPERTIES_LENGTH;
                 aaruf_lzma_encode_buffer(buffer, &dst_size, ctx->sector_id, id_block.length, lzma_properties,
                                          &props_size, 9, ctx->lzma_dict_size, 4, 0, 2, 273, LZMA_THREADS(ctx));
@@ -2130,7 +2130,7 @@ static void write_dvd_long_sector_blocks(aaruformat_context *ctx)
             }
             else
             {
-                dst_size          = (size_t)ied_block.length * 2 * 2;
+                dst_size          = (size_t)ied_block.length * 2;  // The size of the buffer
                 size_t props_size = LZMA_PROPERTIES_LENGTH;
                 aaruf_lzma_encode_buffer(buffer, &dst_size, ctx->sector_ied, ied_block.length, lzma_properties,
                                          &props_size, 9, ctx->lzma_dict_size, 4, 0, 2, 273, LZMA_THREADS(ctx));
@@ -2246,7 +2246,7 @@ static void write_dvd_long_sector_blocks(aaruformat_context *ctx)
             }
             else
             {
-                dst_size          = (size_t)cpr_mai_block.length * 2 * 2;
+                dst_size          = (size_t)cpr_mai_block.length * 2;  // The size of the buffer
                 size_t props_size = LZMA_PROPERTIES_LENGTH;
                 aaruf_lzma_encode_buffer(buffer, &dst_size, ctx->sector_cpr_mai, cpr_mai_block.length, lzma_properties,
                                          &props_size, 9, ctx->lzma_dict_size, 4, 0, 2, 273, LZMA_THREADS(ctx));
@@ -2362,7 +2362,7 @@ static void write_dvd_long_sector_blocks(aaruformat_context *ctx)
             }
             else
             {
-                dst_size          = (size_t)edc_block.length * 2 * 2;
+                dst_size          = (size_t)edc_block.length * 2;  // The size of the buffer
                 size_t props_size = LZMA_PROPERTIES_LENGTH;
                 aaruf_lzma_encode_buffer(buffer, &dst_size, ctx->sector_edc, edc_block.length, lzma_properties,
                                          &props_size, 9, ctx->lzma_dict_size, 4, 0, 2, 273, LZMA_THREADS(ctx));
@@ -2584,7 +2584,7 @@ static void write_bd_sector_edc_block(aaruformat_context *ctx)
         }
         else
         {
-            dst_size          = (size_t)edc_block.length * 2 * 2;
+            dst_size          = (size_t)edc_block.length * 2;  // The size of the buffer
             size_t props_size = LZMA_PROPERTIES_LENGTH;
             aaruf_lzma_encode_buffer(buffer, &dst_size, ctx->sector_edc, edc_block.length, lzma_properties, &props_size,
                                      9, ctx->lzma_dict_size, 4, 0, 2, 273, LZMA_THREADS(ctx));
@@ -2798,7 +2798,7 @@ static void write_dvd_title_key_decrypted_block(aaruformat_context *ctx)
         }
         else
         {
-            dst_size          = (size_t)decrypted_title_key_block.length * 2 * 2;
+            dst_size          = (size_t)decrypted_title_key_block.length * 2;  // The size of the buffer
             size_t props_size = LZMA_PROPERTIES_LENGTH;
             aaruf_lzma_encode_buffer(buffer, &dst_size, ctx->sector_decrypted_title_key,
                                      decrypted_title_key_block.length, lzma_properties, &props_size, 9,
@@ -2999,7 +2999,7 @@ static void write_media_tags(aaruformat_context *ctx)
             }
             else
             {
-                dst_size          = (size_t)tag_block.length * 2 * 2;
+                dst_size          = (size_t)tag_block.length * 2;  // The size of the buffer
                 size_t props_size = LZMA_PROPERTIES_LENGTH;
                 aaruf_lzma_encode_buffer(buffer, &dst_size, media_tag->data, tag_block.length, lzma_properties,
                                          &props_size, 9, ctx->lzma_dict_size, 4, 0, 2, 273, LZMA_THREADS(ctx));
