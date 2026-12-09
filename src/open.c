@@ -46,16 +46,11 @@ static void cleanup_open_failure(aaruformat_context *ctx)
 {
     if(ctx == NULL) return;
 
-    if(ctx->imageStream != NULL)
-    {
-        fclose(ctx->imageStream);
-        ctx->imageStream = NULL;
-    }
-
-    free(ctx->readableSectorTags);
-    ctx->readableSectorTags = NULL;
-
-    free(ctx);
+    // Whatever was loaded before the failure is freed as for an open image. Nothing is written: the context is not
+    // a writing one yet.
+    ctx->magic          = AARU_MAGIC;
+    ctx->finalize_write = NULL;
+    aaruf_close(ctx);
 }
 
 /**
@@ -692,7 +687,7 @@ AARU_EXPORT void *AARU_CALL aaruf_open(const char *filepath, const bool resume_m
         if(!has_flux_block)
         {
             FATAL("Could not find user data deduplication table or flux data, aborting...");
-            aaruf_close(ctx);
+            cleanup_open_failure(ctx);
             aaruf_set_open_error(AARUF_ERROR_CANNOT_READ_INDEX);
 
             TRACE("Exiting aaruf_open() = NULL");

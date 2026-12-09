@@ -581,6 +581,7 @@ static void write_checksum_block(aaruformat_context *ctx)
         ctx->checksums.hasBlake3 = true;
         blake3_hasher_finalize(ctx->blake3_context, ctx->checksums.blake3, BLAKE3_OUT_LEN);
         free(ctx->blake3_context);
+        ctx->blake3_context = NULL;
     }
 
     // Write the checksums block

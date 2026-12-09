@@ -277,6 +277,49 @@ AARU_EXPORT int AARU_CALL aaruf_close(void *context)
     free(ctx->sector_ied);
     free(ctx->sector_cpr_mai);
     free(ctx->sector_edc);
+    free(ctx->sector_decrypted_title_key);
+
+    // Metadata strings and JSON, each in its own allocation
+    free(ctx->creator);
+    free(ctx->media_title);
+    free(ctx->comments);
+    free(ctx->media_manufacturer);
+    free(ctx->media_model);
+    free(ctx->media_serial_number);
+    free(ctx->media_barcode);
+    free(ctx->media_part_number);
+    free(ctx->drive_manufacturer);
+    free(ctx->drive_model);
+    free(ctx->drive_serial_number);
+    free(ctx->drive_firmware_revision);
+    free(ctx->json_block);
+
+    // Tape tables
+    TapeDdtHashEntry *tape_ddt_entry = NULL, *tmp_tape_ddt_entry = NULL;
+    HASH_ITER(hh, ctx->tape_ddt, tape_ddt_entry, tmp_tape_ddt_entry)
+    {
+        HASH_DEL(ctx->tape_ddt, tape_ddt_entry);
+        free(tape_ddt_entry);
+    }
+
+    tapeFileHashEntry *tape_file = NULL, *tmp_tape_file = NULL;
+    HASH_ITER(hh, ctx->tape_files, tape_file, tmp_tape_file)
+    {
+        HASH_DEL(ctx->tape_files, tape_file);
+        free(tape_file);
+    }
+
+    TapePartitionHashEntry *tape_partition = NULL, *tmp_tape_partition = NULL;
+    HASH_ITER(hh, ctx->tape_partitions, tape_partition, tmp_tape_partition)
+    {
+        HASH_DEL(ctx->tape_partitions, tape_partition);
+        free(tape_partition);
+    }
+
+    // Left behind when the checksums were dropped before the image was closed, or when writing did not finish
+    free(ctx->blake3_context);
+    free(ctx->writing_buffer);
+    if(ctx->sector_hash_map != NULL) free_map(ctx->sector_hash_map);
 
     // Free DDT allocations (v1 and v2)
     free(ctx->user_data_ddt);          // Legacy v1 DDT
