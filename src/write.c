@@ -441,13 +441,13 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector(void *context, uint64_t sector_
     if(ctx->twin_write_active)
     {
         // Twin instance: produce the pointer for the twin table, the user-data DDT is left untouched
-        bool     existing = false;
-        uint64_t hash     = 0;
+        bool           existing = false;
+        XXH128_hash_t hash     = {0, 0};
 
         if(ctx->deduplicate)
         {
-            hash     = XXH3_64bits(write_data, length);
-            existing = lookup_map(ctx->sector_hash_map, hash, &ddt_entry);
+            hash     = XXH3_128bits(write_data, length);
+            existing = lookup_map(ctx->sector_hash_map, hash.low64, hash.high64, &ddt_entry);
         }
 
         if(!existing)
@@ -463,7 +463,7 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector(void *context, uint64_t sector_
                 return AARUF_ERROR_CANNOT_SET_DDT_ENTRY;
             }
 
-            if(ctx->deduplicate) insert_map(ctx->sector_hash_map, hash, ddt_entry);
+            if(ctx->deduplicate) insert_map(ctx->sector_hash_map, hash.low64, hash.high64, ddt_entry);
         }
 
         ctx->twin_write_entry     = ddt_entry & 0x0FFFFFFFFFFFFFFF | (uint64_t)sector_status << 60;
@@ -480,12 +480,14 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector(void *context, uint64_t sector_
     }
     else if(ctx->deduplicate)
     {
-        // Calculate 64-bit XXH3 hash of the sector (on decrypted data for dedup)
+        // Calculate 128-bit XXH3 hash of the sector (on decrypted data for dedup). Sectors with the same hash are stored
+        // once without comparing their data, so the hash must be wide enough for a collision between different sectors
+        // not to happen in practice: with 64 bits it was likely in images of thousands of millions of sectors
         TRACE("Hashing sector data for deduplication");
-        uint64_t hash = XXH3_64bits(write_data, length);
+        const XXH128_hash_t hash = XXH3_128bits(write_data, length);
 
         // Check if the hash is already in the map
-        bool existing = lookup_map(ctx->sector_hash_map, hash, &ddt_entry);
+        bool existing = lookup_map(ctx->sector_hash_map, hash.low64, hash.high64, &ddt_entry);
         TRACE("Block does %s exist in deduplication map", existing ? "already" : "not yet");
 
         ddt_ok = set_ddt_entry_v2(ctx, sector_address, negative, ctx->current_block_offset, ctx->next_block_position,
@@ -505,7 +507,7 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector(void *context, uint64_t sector_
         }
 
         TRACE("Inserting sector hash into deduplication map, proceeding to write into image as normal");
-        insert_map(ctx->sector_hash_map, hash, ddt_entry);
+        insert_map(ctx->sector_hash_map, hash.low64, hash.high64, ddt_entry);
     }
     else
         ddt_ok = set_ddt_entry_v2(ctx, sector_address, negative, ctx->current_block_offset, ctx->next_block_position,

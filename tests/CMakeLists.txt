@@ -116,6 +116,7 @@ add_executable(tests_run
     mode2_errored.cpp
     cd_prefix_resume.cpp
     resume_changes.cpp
+    hash_map.cpp
     twin_sectors.cpp
     multilevel_ddt.cpp
     flush_checkpoint.cpp
@@ -126,6 +127,7 @@ add_executable(tests_run
     dpm.cpp
     log.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/log.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/ddt/hash_map.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/lib/aes128.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/lib/utf8_path.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/ps3/ps3_crypto.c

@@ -31,12 +31,13 @@
  */
 typedef struct
 {
-    uint64_t key;    ///< Stored key (64-bit). May use a reserved sentinel to denote an empty slot.
-    uint64_t value;  ///< Associated value payload (64-bit) stored alongside the key.
+    uint64_t key_low;   ///< Low 64 bits of the stored key. A slot with both halves of the key at 0 is empty.
+    uint64_t key_high;  ///< High 64 bits of the stored key.
+    uint64_t value;     ///< Associated value payload (64-bit) stored alongside the key.
 } kv_pair_t;
 
 /** \struct hash_map_t
- *  \brief Minimal open-addressing hash map for 64-bit key/value pairs used in deduplication lookup.
+ *  \brief Minimal open-addressing hash map of 128-bit keys to 64-bit values used in deduplication lookup.
  *
  *  Fields:
  *   - table: Pointer to contiguous array of kv_pair_t entries (capacity == size).
@@ -55,7 +56,7 @@ typedef struct
 
 hash_map_t *create_map(size_t size);
 void        free_map(hash_map_t *map);
-bool        insert_map(hash_map_t *map, uint64_t key, uint64_t value);
-bool        lookup_map(const hash_map_t *map, uint64_t key, uint64_t *out_value);
+bool        insert_map(hash_map_t *map, uint64_t key_low, uint64_t key_high, uint64_t value);
+bool        lookup_map(const hash_map_t *map, uint64_t key_low, uint64_t key_high, uint64_t *out_value);
 
 #endif  // LIBAARUFORMAT_HASH_MAP_H

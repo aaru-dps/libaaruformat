@@ -32,7 +32,7 @@
  *
  * Allocates and initializes a new hash map structure with the given size. The hash map uses
  * open addressing with linear probing for collision resolution. The table is zero-initialized,
- * making empty slots identifiable by having a key value of 0.
+ * making empty slots identifiable by having both halves of their key at 0.
  *
  * @param size Initial size of the hash table. Must be greater than 0.
  *
@@ -44,7 +44,8 @@
  * @retval NULL Memory allocation failed
  *
  * @note The caller is responsible for freeing the returned hash map using free_map().
- * @note A key value of 0 is reserved to indicate empty slots and cannot be used as a valid key.
+ * @note Keys are 128 bits wide, given as two 64-bit halves. The key with both halves at 0 is reserved to indicate empty
+ *       slots and cannot be used as a valid key.
  *
  * @see free_map()
  */
@@ -140,12 +141,12 @@ static void resize_map(hash_map_t *map, size_t new_size)
     map->count = 0;
 
     for(size_t i = 0; i < old_size; i++)
-        if(old_table[i].key != 0)
+        if(old_table[i].key_low != 0 || old_table[i].key_high != 0)
         {
             // Re-insert
-            size_t idx = old_table[i].key % new_size;
+            size_t idx = old_table[i].key_low % new_size;
 
-            while(map->table[idx].key != 0) idx = (idx + 1) % new_size;
+            while(map->table[idx].key_low != 0 || map->table[idx].key_high != 0) idx = (idx + 1) % new_size;
 
             map->table[idx] = old_table[i];
             map->count++;
@@ -163,7 +164,8 @@ static void resize_map(hash_map_t *map, size_t new_size)
  * the threshold (0.75) to maintain optimal performance.
  *
  * @param map Pointer to the hash map. Must not be NULL.
- * @param key The key to insert. Must not be 0 as this value is reserved for empty slots.
+ * @param key_low Low 64 bits of the key to insert.
+ * @param key_high High 64 bits of the key to insert. The key with both halves at 0 is reserved for empty slots.
  * @param value The value to associate with the key.
  *
  * @return Returns the result of the insertion operation.
@@ -175,25 +177,30 @@ static void resize_map(hash_map_t *map, size_t new_size)
  * @note Time complexity: O(1) average case, O(n) worst case with poor hash distribution.
  * @note Space complexity: O(1) unless resizing occurs, in which case it's O(n).
  *
- * @warning Using 0 as a key value will result in undefined behavior as 0 is reserved
- *          for marking empty slots.
+ * @note The key with both halves at 0 marks empty slots: it is not stored, and false is returned.
  * @warning If memory allocation fails during automatic resizing, the program may terminate.
  *
  * @see lookup_map()
  * @see resize_map()
  */
-bool insert_map(hash_map_t *map, uint64_t key, uint64_t value)
+bool insert_map(hash_map_t *map, uint64_t key_low, uint64_t key_high, uint64_t value)
 {
+    // An all-zero key marks an empty slot, so it cannot be stored
+    if(key_low == 0 && key_high == 0) return false;
+
     if((double)map->count / map->size > LOAD_FACTOR) resize_map(map, calculate_new_size(map->size));
 
-    size_t idx = key % map->size;
+    size_t idx = key_low % map->size;
 
-    while(map->table[idx].key != 0 && map->table[idx].key != key) idx = (idx + 1) % map->size;
+    while((map->table[idx].key_low != 0 || map->table[idx].key_high != 0) &&
+          (map->table[idx].key_low != key_low || map->table[idx].key_high != key_high))
+        idx = (idx + 1) % map->size;
 
-    if(map->table[idx].key == key) return false;  // Already present
+    if(map->table[idx].key_low == key_low && map->table[idx].key_high == key_high) return false;  // Already present
 
-    map->table[idx].key   = key;
-    map->table[idx].value = value;
+    map->table[idx].key_low  = key_low;
+    map->table[idx].key_high = key_high;
+    map->table[idx].value    = value;
     map->count++;
 
     return true;
@@ -207,7 +214,8 @@ bool insert_map(hash_map_t *map, uint64_t key, uint64_t value)
  * modify the hash map in any way.
  *
  * @param map Pointer to the hash map to search. Must not be NULL.
- * @param key The key to search for. Must not be 0.
+ * @param key_low Low 64 bits of the key to search for.
+ * @param key_high High 64 bits of the key to search for.
  * @param out_value Pointer to store the found value. Must not be NULL.
  *                  Only modified if the key is found.
  *
@@ -218,20 +226,20 @@ bool insert_map(hash_map_t *map, uint64_t key, uint64_t value)
  * @note Time complexity: O(1) average case, O(n) worst case with poor hash distribution
  *       or high load factor.
  * @note The function is read-only and does not modify the hash map structure.
- * @note Searching for key value 0 will always return false as 0 indicates empty slots.
+ * @note Searching for the key with both halves at 0 always returns false, as it indicates empty slots.
  *
  * @warning The out_value parameter must point to valid memory location.
  *          Passing NULL will result in undefined behavior.
  *
  * @see insert_map()
  */
-bool lookup_map(const hash_map_t *map, uint64_t key, uint64_t *out_value)
+bool lookup_map(const hash_map_t *map, uint64_t key_low, uint64_t key_high, uint64_t *out_value)
 {
-    size_t idx = key % map->size;
+    size_t idx = key_low % map->size;
 
-    while(map->table[idx].key != 0)
+    while(map->table[idx].key_low != 0 || map->table[idx].key_high != 0)
     {
-        if(map->table[idx].key == key)
+        if(map->table[idx].key_low == key_low && map->table[idx].key_high == key_high)
         {
             *out_value = map->table[idx].value;
             return true;
