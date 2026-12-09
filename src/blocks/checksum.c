@@ -158,6 +158,17 @@ void process_checksum_block(aaruformat_context *ctx, const IndexEntry *entry)
                 memcpy(ctx->checksums.sha256, &data[payload_pos], SHA256_DIGEST_LENGTH);
                 ctx->checksums.hasSha256 = true;
                 break;
+            case Blake3:
+                if(checksum_entry->length != BLAKE3_OUT_LEN)
+                {
+                    FATAL("BLAKE3 checksum entry has invalid length %u", checksum_entry->length);
+                    break;
+                }
+
+                TRACE("Found BLAKE3 checksum");
+                memcpy(ctx->checksums.blake3, &data[payload_pos], BLAKE3_OUT_LEN);
+                ctx->checksums.hasBlake3 = true;
+                break;
             default:
                 TRACE("Unknown checksum type %u, skipping", checksum_entry->type);
                 break;

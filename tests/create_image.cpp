@@ -1826,6 +1826,58 @@ TEST(CreateImageChecksums, LongCdSectorsKeepChecksums)
     remove(kFilename);
 }
 
+/// A BLAKE3 checksum stored in an image is there when the image is opened again.
+TEST(CreateImageChecksums, Blake3IsReadBack)
+{
+    const char        *kFilename = "test_blake3_checksum.aif";
+    constexpr uint64_t kSectors  = 16;
+    void *ctx = aaruf_create(kFilename, 1, 512, kSectors, 0, 0, "deduplicate=false;compress=false;blake3=true",
+                             reinterpret_cast<const uint8_t *>("gtest"), 5, 0, 0, false);
+    ASSERT_NE(ctx, nullptr);
+
+    uint8_t sector[512];
+    for(uint64_t i = 0; i < kSectors; i++)
+    {
+        memset(sector, static_cast<int>(i + 1), sizeof(sector));
+        ASSERT_EQ(aaruf_write_sector(ctx, i, false, sector, SectorStatusDumped, sizeof(sector)), AARUF_STATUS_OK);
+    }
+
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+    const auto *actx = static_cast<aaruformat_context *>(ctx);
+    ASSERT_TRUE(actx->checksums.hasBlake3);
+
+    const uint8_t zeroes[sizeof(actx->checksums.blake3)] = {0};
+    EXPECT_NE(memcmp(actx->checksums.blake3, zeroes, sizeof(zeroes)), 0);
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    // The same sectors give the same checksum
+    uint8_t first[sizeof(zeroes)];
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+    memcpy(first, static_cast<aaruformat_context *>(ctx)->checksums.blake3, sizeof(first));
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ctx = aaruf_create(kFilename, 1, 512, kSectors, 0, 0, "deduplicate=true;compress=true;blake3=true",
+                       reinterpret_cast<const uint8_t *>("gtest"), 5, 0, 0, false);
+    ASSERT_NE(ctx, nullptr);
+    for(uint64_t i = 0; i < kSectors; i++)
+    {
+        memset(sector, static_cast<int>(i + 1), sizeof(sector));
+        ASSERT_EQ(aaruf_write_sector(ctx, i, false, sector, SectorStatusDumped, sizeof(sector)), AARUF_STATUS_OK);
+    }
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+    ASSERT_TRUE(static_cast<aaruformat_context *>(ctx)->checksums.hasBlake3);
+    EXPECT_EQ(memcmp(static_cast<aaruformat_context *>(ctx)->checksums.blake3, first, sizeof(first)), 0);
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}
+
 /// The user sector count does not include negative nor overflow sectors, while writing and after reopening.
 TEST(CreateImageSectorCount, UserSectorsExcludeNegativeAndOverflow)
 {
