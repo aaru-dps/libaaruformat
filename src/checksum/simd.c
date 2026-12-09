@@ -146,14 +146,51 @@ int have_ssse3(void)
 }
 
 /**
- * @brief Checks if the CPU supports AVX2 instructions.
+ * @brief Reads extended control register 0, which tells the register states the operating system saves and restores.
+ *
+ * Only to be called when CPUID reports OSXSAVE.
+ */
+static uint64_t read_xcr0(void)
+{
+#ifdef _MSC_VER
+    return _xgetbv(0);
+#else
+    uint32_t eax, edx;
+    /* xgetbv, as bytes so it needs no compiler flag */
+    __asm__ volatile(".byte 0x0f, 0x01, 0xd0" : "=a"(eax), "=d"(edx) : "c"(0));
+    return (uint64_t)edx << 32 | eax;
+#endif
+}
+
+/**
+ * @brief Checks if AVX2 instructions can be used.
+ *
+ * The CPU must support them, and the operating system must save the YMM registers: where it does not (AVX disabled
+ * in the kernel or by a hypervisor), executing one is an illegal instruction.
  *
  * @return Non-zero if supported, zero otherwise.
  */
 int have_avx2(void)
 {
     TRACE("Entering have_avx2()");
-    unsigned eax, ebx, ecx, edx;
+    unsigned eax = 0, ebx = 0, ecx = 0, edx = 0;
+
+    /* Leaf 7 must exist */
+    cpuid(0, &eax, &ebx, &ecx, &edx);
+    if(eax < 7)
+    {
+        TRACE("Exiting have_avx2() = 0");
+        return 0;
+    }
+
+    /* OSXSAVE (bit 27) and AVX (bit 28), then XMM (bit 1) and YMM (bit 2) state enabled in XCR0 */
+    cpuid(1 /* feature bits */, &eax, &ebx, &ecx, &edx);
+    if((ecx & 0x18000000) != 0x18000000 || (read_xcr0() & 0x6) != 0x6)
+    {
+        TRACE("Exiting have_avx2() = 0");
+        return 0;
+    }
+
     cpuidex(7 /* extended feature bits */, 0, &eax, &ebx, &ecx, &edx);
 
     TRACE("Exiting have_avx2() = %d", ebx & 0x20);
