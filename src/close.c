@@ -75,6 +75,9 @@ static inline void aaruf_set_close_error(const int error_code)
  * @retval 0 All pending data flushed (if writing) and resources released successfully.
  * @retval -1 Invalid context pointer (errno = EINVAL).
  * @retval <negative libaaruformat code> Propagated from the writer finalization hook.
+ * @retval AARUF_ERROR_FLUX_DATA_NOT_FOUND (-32) The image was written with neither sectors nor flux captures (it was
+ *         created with no sectors and no flux capture was added), so it is not a valid image and will not open.
+ *         Everything else was written and the context is freed as on success.
  * @note On success the context memory itself is freed; the caller must not reuse the pointer.
  */
 AARU_EXPORT int AARU_CALL aaruf_close(void *context)
@@ -102,10 +105,16 @@ AARU_EXPORT int AARU_CALL aaruf_close(void *context)
         return -1;
     }
 
+    // An image written with neither sectors nor flux captures is complete on disk but not valid: the context is freed
+    // as for any other image, and the caller is told.
+    bool no_content = false;
+
     if(ctx->finalize_write != NULL)
     {
         int32_t res = ctx->finalize_write(ctx);
-        if(res != AARUF_STATUS_OK)
+        if(res == AARUF_ERROR_FLUX_DATA_NOT_FOUND)
+            no_content = true;
+        else if(res != AARUF_STATUS_OK)
         {
             aaruf_set_close_error(errno != 0 ? errno : res);
             return res;
@@ -341,6 +350,13 @@ AARU_EXPORT int AARU_CALL aaruf_close(void *context)
     free_cache(&ctx->block_cache);
 
     free(context);
+
+    if(no_content)
+    {
+        aaruf_set_close_error(AARUF_ERROR_FLUX_DATA_NOT_FOUND);
+        TRACE("Exiting aaruf_close() = AARUF_ERROR_FLUX_DATA_NOT_FOUND");
+        return AARUF_ERROR_FLUX_DATA_NOT_FOUND;
+    }
 
     TRACE("Exiting aaruf_close() = 0");
     return 0;

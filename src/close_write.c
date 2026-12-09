@@ -4776,7 +4776,8 @@ static void write_dpm_block(aaruformat_context *ctx)
  *
  * @internal
  */
-static int32_t write_flux_capture_payload(aaruformat_context *ctx, FluxCaptureRecord *record, FluxEntry *entry)
+static int32_t write_flux_capture_payload(aaruformat_context *ctx, FluxCaptureRecord *record, FluxEntry *entry,
+                                          const uint8_t alignment_shift)
 {
     uint64_t data_length  = record->data_length;
     uint64_t index_length = record->index_length;
@@ -4902,7 +4903,7 @@ static int32_t write_flux_capture_payload(aaruformat_context *ctx, FluxCaptureRe
     // Align stream position to block boundary
     aaruf_fseek(ctx->imageStream, 0, SEEK_END);
     aaru_off_t     payload_position = aaruf_ftell(ctx->imageStream);
-    const uint64_t alignment_mask   = (1ULL << ctx->user_data_ddt_header.blockAlignmentShift) - 1;
+    const uint64_t alignment_mask   = (1ULL << alignment_shift) - 1;
     if(payload_position & alignment_mask)
     {
         const uint64_t aligned_position = payload_position + alignment_mask & ~alignment_mask;
@@ -4948,7 +4949,7 @@ static int32_t write_flux_capture_payload(aaruformat_context *ctx, FluxCaptureRe
     entry->dataResolution  = record->entry.dataResolution;
     entry->indexResolution = record->entry.indexResolution;
     entry->indexOffset     = record->data_length;
-    entry->payloadOffset   = payload_position >> ctx->user_data_ddt_header.blockAlignmentShift;
+    entry->payloadOffset   = payload_position >> alignment_shift;
 
     record->entry = *entry;
 
@@ -5207,12 +5208,20 @@ static int32_t write_flux_blocks(aaruformat_context *ctx)
         return AARUF_STATUS_OK;
     }
 
-    size_t capture_count = utarray_len(ctx->flux_captures);
+    // Captures stored in the image before (when resuming) keep their payloads where they are: only their entries are
+    // written again, followed by the entries of the captures added now.
+    const size_t stored_count = ctx->flux_entries != NULL ? ctx->flux_entries_on_disk : 0;
+    const size_t new_count    = utarray_len(ctx->flux_captures);
+    const size_t capture_count = stored_count + new_count;
     if(capture_count > UINT16_MAX)
     {
         FATAL("Flux capture count exceeds header capacity (%zu > %u)", capture_count, UINT16_MAX);
         return AARUF_ERROR_INCORRECT_DATA_SIZE;
     }
+
+    // The offsets of the stored captures are in units of the alignment of the block they were read from
+    const uint8_t alignment_shift = stored_count != 0 ? ctx->flux_data_header.blockAlignmentShift
+                                                      : ctx->user_data_ddt_header.blockAlignmentShift;
 
     FluxEntry *previous_entries = ctx->flux_entries;
     ctx->flux_entries           = NULL;
@@ -5225,11 +5234,13 @@ static int32_t write_flux_blocks(aaruformat_context *ctx)
         return AARUF_ERROR_NOT_ENOUGH_MEMORY;
     }
 
-    size_t idx = 0;
+    if(stored_count != 0) memcpy(entries, previous_entries, stored_count * sizeof(FluxEntry));
+
+    size_t idx = stored_count;
     for(FluxCaptureRecord *record = (FluxCaptureRecord *)utarray_front(ctx->flux_captures); record != NULL;
         record                    = (FluxCaptureRecord *)utarray_next(ctx->flux_captures, record), ++idx)
     {
-        int32_t res = write_flux_capture_payload(ctx, record, &entries[idx]);
+        int32_t res = write_flux_capture_payload(ctx, record, &entries[idx], alignment_shift);
         if(res != AARUF_STATUS_OK)
         {
             free(entries);
@@ -5241,14 +5252,14 @@ static int32_t write_flux_blocks(aaruformat_context *ctx)
     FluxHeader header          = {0};
     header.identifier          = FluxDataBlock;
     header.entries             = (uint16_t)capture_count;
-    header.blockAlignmentShift = ctx->user_data_ddt_header.blockAlignmentShift;
+    header.blockAlignmentShift = alignment_shift;
     header.crc64 =
         capture_count == 0 ? 0 : aaruf_crc64_data((const uint8_t *)entries, capture_count * sizeof(FluxEntry));
 
     // Align stream position to block boundary
     aaruf_fseek(ctx->imageStream, 0, SEEK_END);
     aaru_off_t     metadata_position = aaruf_ftell(ctx->imageStream);
-    const uint64_t alignment_mask    = (1ULL << ctx->user_data_ddt_header.blockAlignmentShift) - 1;
+    const uint64_t alignment_mask    = (1ULL << alignment_shift) - 1;
     if(metadata_position & alignment_mask)
     {
         const uint64_t aligned_position = metadata_position + alignment_mask & ~alignment_mask;
@@ -5276,15 +5287,29 @@ static int32_t write_flux_blocks(aaruformat_context *ctx)
         }
     }
 
+    // The new block lists every capture, so it replaces the one the image had. That one stays in the file, where the
+    // index on disk points to it until the new index is written.
+    for(int k = utarray_len(ctx->index_entries) - 1; k >= 0; k--)
+    {
+        const IndexEntry *entry = (IndexEntry *)utarray_eltptr(ctx->index_entries, k);
+        if(entry && entry->blockType == FluxDataBlock)
+        {
+            TRACE("Found existing flux data block index entry at position %d, removing", k);
+            utarray_erase(ctx->index_entries, k, 1);
+        }
+    }
+
     IndexEntry metadata_entry;
     metadata_entry.blockType = FluxDataBlock;
     metadata_entry.dataType  = 0;
     metadata_entry.offset    = metadata_position;
     utarray_push_back(ctx->index_entries, &metadata_entry);
+    ctx->dirty_index_block = true;
 
     if(previous_entries != NULL) free(previous_entries);
-    ctx->flux_entries     = entries;
-    ctx->flux_data_header = header;
+    ctx->flux_entries         = entries;
+    ctx->flux_data_header     = header;
+    ctx->flux_entries_on_disk = (uint16_t)capture_count;
 
     utarray_free(ctx->flux_captures);
     ctx->flux_captures = NULL;
@@ -5452,7 +5477,8 @@ static int32_t write_index_block(aaruformat_context *ctx, const bool sync)
  * the global index. Also frees writer-only state (deduplication hash map).
  *
  * @param ctx Pointer to an initialized aaruformatContext in write mode.
- * @return AARUF_STATUS_OK on success, or a negative error code on failure.
+ * @return AARUF_STATUS_OK on success, or a negative error code on failure. AARUF_ERROR_FLUX_DATA_NOT_FOUND means
+ *         that everything was written but the image has neither sectors nor flux captures, so it is not valid.
  * @internal
  */
 int32_t aaruf_finalize_write(aaruformat_context *ctx)
@@ -5537,6 +5563,10 @@ int32_t aaruf_finalize_write(aaruformat_context *ctx)
         if(res != AARUF_STATUS_OK) return res;
     }
 
+    // A valid image has sectors, flux captures, or both. One created without sectors that got no flux capture has
+    // neither: it is finished as any other, so nothing is left half written, but the caller is told.
+    const bool no_content = ctx->no_user_data_ddt && !flux_block_is_indexed(ctx);
+
     // Write MODE 2 subheader data block
     if(ctx->dirty_mode2_subheaders_block) write_mode2_subheaders_block(ctx);
 
@@ -5607,6 +5637,12 @@ int32_t aaruf_finalize_write(aaruformat_context *ctx)
         // Clear sector hash map
         free_map(ctx->sector_hash_map);
         ctx->sector_hash_map = NULL;
+    }
+
+    if(no_content)
+    {
+        FATAL("Image has neither sectors nor flux captures, it is not a valid image");
+        return AARUF_ERROR_FLUX_DATA_NOT_FOUND;
     }
 
     return AARUF_STATUS_OK;

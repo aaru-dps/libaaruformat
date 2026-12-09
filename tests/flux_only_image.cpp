@@ -17,16 +17,115 @@
  */
 
 #include <climits>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 
 #include "../include/aaruformat.h"
 #include "gtest/gtest.h"
 
 namespace
 {
+constexpr uint32_t kFluxDataLen  = 4096;
+constexpr uint32_t kFluxIndexLen = 64;
+
+void fill_pattern(uint8_t *buf, size_t length, uint32_t seed);
+
+/// Creates an image with the given number of sectors (none makes an image of flux captures only).
+void *create_image(const char *path, uint64_t sectors)
+{
+    return aaruf_create(path, /*media_type=*/1, /*sector_size=*/512, sectors, /*negative=*/0, /*overflow=*/0,
+                        "compress=false", reinterpret_cast<const uint8_t *>("gtest"), 5, 0, 0, /*is_tape=*/false);
+}
+
+/// Adds a flux capture whose contents depend on its capture index.
+int32_t write_capture(void *context, uint32_t capture_index)
+{
+    uint8_t data[kFluxDataLen];
+    uint8_t index[kFluxIndexLen];
+    fill_pattern(data, kFluxDataLen, 0xA5u + capture_index);
+    fill_pattern(index, kFluxIndexLen, 0x5Au + capture_index);
+
+    return aaruf_write_flux_capture(context, /*head=*/0, /*track=*/0, /*subtrack=*/0, capture_index, 25000000ULL,
+                                    25000000ULL, data, kFluxDataLen, index, kFluxIndexLen);
+}
+
+/// Reads a flux capture back and compares it with what write_capture() stored.
+void expect_capture(void *context, uint32_t capture_index)
+{
+    uint8_t data[kFluxDataLen];
+    uint8_t index[kFluxIndexLen];
+    fill_pattern(data, kFluxDataLen, 0xA5u + capture_index);
+    fill_pattern(index, kFluxIndexLen, 0x5Au + capture_index);
+
+    uint32_t read_index_len = kFluxIndexLen;
+    uint32_t read_data_len  = kFluxDataLen;
+    uint8_t  read_index[kFluxIndexLen];
+    uint8_t  read_data[kFluxDataLen];
+
+    ASSERT_EQ(aaruf_read_flux_capture(context, 0, 0, 0, capture_index, read_index, &read_index_len, read_data,
+                                      &read_data_len),
+              AARUF_STATUS_OK)
+        << "Cannot read flux capture " << capture_index;
+    EXPECT_EQ(read_data_len, kFluxDataLen);
+    EXPECT_EQ(read_index_len, kFluxIndexLen);
+    EXPECT_EQ(memcmp(read_data, data, kFluxDataLen), 0) << "Flux data mismatch in capture " << capture_index;
+    EXPECT_EQ(memcmp(read_index, index, kFluxIndexLen), 0) << "Flux index mismatch in capture " << capture_index;
+}
+
+/// Number of flux captures the image lists.
+size_t count_captures(void *context)
+{
+    size_t length = 0;
+    if(aaruf_get_flux_captures(context, nullptr, &length) != AARUF_ERROR_BUFFER_TOO_SMALL) return 0;
+
+    return length / sizeof(FluxCaptureMeta);
+}
+
+/// Reads the index of an image straight from the file.
+std::vector<IndexEntry> read_index(const char *path)
+{
+    std::vector<IndexEntry> entries;
+    FILE                   *f = fopen(path, "rb");
+    if(f == nullptr) return entries;
+
+    AaruHeaderV2 header;
+    IndexHeader3 index_header;
+    if(fread(&header, sizeof(header), 1, f) == 1 && fseek(f, static_cast<long>(header.indexOffset), SEEK_SET) == 0 &&
+       fread(&index_header, sizeof(index_header), 1, f) == 1 && index_header.identifier == IndexBlock3)
+    {
+        entries.resize(index_header.entries);
+        if(!entries.empty() && fread(entries.data(), sizeof(IndexEntry), entries.size(), f) != entries.size())
+            entries.clear();
+    }
+
+    fclose(f);
+    return entries;
+}
+
+/// Offset of the first block of a type in the image, 0 if it has none.
+uint64_t find_block(const char *path, uint32_t block_type)
+{
+    for(const IndexEntry &entry : read_index(path))
+        if(entry.blockType == block_type) return entry.offset;
+
+    return 0;
+}
+
+/// Overwrites bytes of an image.
+bool patch_file(const char *path, uint64_t offset, const void *bytes, size_t length)
+{
+    FILE *f = fopen(path, "r+b");
+    if(f == nullptr) return false;
+
+    const bool ok = fseek(f, static_cast<long>(offset), SEEK_SET) == 0 && fwrite(bytes, 1, length, f) == length;
+    fclose(f);
+    return ok;
+}
+
 /// Fill a buffer with a deterministic, easy-to-validate pattern.
 void fill_pattern(uint8_t *buf, size_t length, uint32_t seed)
 {
@@ -170,6 +269,278 @@ TEST_F(FluxOnlyImageFixture, regular_image_flux_read_returns_not_found)
 
     close_result = aaruf_close(context);
     EXPECT_EQ(close_result, AARUF_STATUS_OK) << "Failed to close reopened regular image";
+
+    std::remove(kPath);
+}
+
+/// Every function that works with sectors must refuse an image of flux captures only, without touching the user
+/// data DDT it does not have.
+TEST_F(FluxOnlyImageFixture, sector_functions_refuse_flux_only_image)
+{
+    constexpr const char *kPath = "test_flux_only_sector_functions.aif";
+
+    void *context = create_image(kPath, 0);
+    ASSERT_NE(context, nullptr);
+    ASSERT_EQ(write_capture(context, 0), AARUF_STATUS_OK);
+
+    uint8_t sector[2352];
+    fill_pattern(sector, sizeof(sector), 3u);
+
+    EXPECT_EQ(aaruf_write_sector(context, 0, false, sector, SectorStatusDumped, 512), AARUF_ERROR_USER_DATA_NOT_PRESENT);
+    EXPECT_EQ(aaruf_write_sector(context, 1000, false, sector, SectorStatusDumped, 512),
+              AARUF_ERROR_USER_DATA_NOT_PRESENT);
+    EXPECT_EQ(aaruf_write_sector(context, 0, true, sector, SectorStatusDumped, 512), AARUF_ERROR_USER_DATA_NOT_PRESENT);
+    EXPECT_EQ(aaruf_write_sector_long(context, 0, false, sector, SectorStatusDumped, 2352),
+              AARUF_ERROR_USER_DATA_NOT_PRESENT);
+    EXPECT_EQ(aaruf_write_sector_tag(context, 0, false, sector, 96, kSectorTagCdSubchannel),
+              AARUF_ERROR_USER_DATA_NOT_PRESENT);
+    EXPECT_EQ(aaruf_write_sector_twin(context, 0, false, 1, sector, SectorStatusDumped, 512),
+              AARUF_ERROR_USER_DATA_NOT_PRESENT);
+    EXPECT_EQ(aaruf_write_sector_twin_long(context, 0, false, 1, sector, SectorStatusDumped, 2352),
+              AARUF_ERROR_USER_DATA_NOT_PRESENT);
+    EXPECT_EQ(aaruf_write_sector_twin_tag(context, 0, false, 1, sector, 96, kSectorTagCdSubchannel),
+              AARUF_ERROR_USER_DATA_NOT_PRESENT);
+    EXPECT_EQ(aaruf_clear_sector_twins(context, 0, false), AARUF_ERROR_USER_DATA_NOT_PRESENT);
+    EXPECT_EQ(aaruf_flush(context), AARUF_ERROR_INCORRECT_MEDIA_TYPE);
+
+    ASSERT_EQ(aaruf_close(context), AARUF_STATUS_OK);
+
+    // The same when reading, and when the image is opened to go on writing
+    for(const bool resume : {false, true})
+    {
+        context = aaruf_open(kPath, resume, nullptr);
+        ASSERT_NE(context, nullptr) << "resume=" << resume;
+
+        uint32_t length = sizeof(sector);
+        uint8_t  status = 0;
+        uint32_t twins  = 0;
+
+        EXPECT_EQ(aaruf_read_sector(context, 0, false, sector, &length, &status), AARUF_ERROR_USER_DATA_NOT_PRESENT);
+        length = sizeof(sector);
+        EXPECT_EQ(aaruf_read_sector(context, 1000, false, sector, &length, &status),
+                  AARUF_ERROR_USER_DATA_NOT_PRESENT);
+        length = sizeof(sector);
+        EXPECT_EQ(aaruf_read_sector(context, 0, true, sector, &length, &status), AARUF_ERROR_USER_DATA_NOT_PRESENT);
+        length = sizeof(sector);
+        EXPECT_EQ(aaruf_read_sector_long(context, 0, false, sector, &length, &status),
+                  AARUF_ERROR_USER_DATA_NOT_PRESENT);
+        length = sizeof(sector);
+        EXPECT_EQ(aaruf_read_sector_tag(context, 0, false, sector, &length, kSectorTagCdSubchannel),
+                  AARUF_ERROR_USER_DATA_NOT_PRESENT);
+        length = sizeof(sector);
+        EXPECT_NE(aaruf_read_track_sector(context, sector, 0, &length, 1, &status), AARUF_STATUS_OK);
+        EXPECT_EQ(aaruf_get_sector_twin_count(context, 0, false, &twins), AARUF_ERROR_USER_DATA_NOT_PRESENT);
+        length = sizeof(sector);
+        EXPECT_EQ(aaruf_read_sector_twin(context, 0, false, 0, sector, &length, &status),
+                  AARUF_ERROR_USER_DATA_NOT_PRESENT);
+        length = sizeof(sector);
+        EXPECT_EQ(aaruf_read_sector_twin(context, 0, false, 1, sector, &length, &status),
+                  AARUF_ERROR_USER_DATA_NOT_PRESENT);
+        length = sizeof(sector);
+        EXPECT_EQ(aaruf_read_sector_twin_long(context, 0, false, 1, sector, &length, &status),
+                  AARUF_ERROR_USER_DATA_NOT_PRESENT);
+        length = sizeof(sector);
+        EXPECT_EQ(aaruf_read_sector_twin_tag(context, 0, false, 1, sector, &length, kSectorTagCdSubchannel),
+                  AARUF_ERROR_USER_DATA_NOT_PRESENT);
+
+        if(resume)
+        {
+            EXPECT_EQ(aaruf_write_sector(context, 0, false, sector, SectorStatusDumped, 512),
+                      AARUF_ERROR_USER_DATA_NOT_PRESENT);
+            EXPECT_EQ(aaruf_write_sector_long(context, 0, false, sector, SectorStatusDumped, 2352),
+                      AARUF_ERROR_USER_DATA_NOT_PRESENT);
+            EXPECT_EQ(aaruf_write_sector_tag(context, 0, false, sector, 96, kSectorTagCdSubchannel),
+                      AARUF_ERROR_USER_DATA_NOT_PRESENT);
+        }
+
+        expect_capture(context, 0);
+        EXPECT_EQ(aaruf_close(context), AARUF_STATUS_OK);
+    }
+
+    std::remove(kPath);
+}
+
+/// Flux captures added to a resumed image of flux captures only go after the ones it had.
+TEST_F(FluxOnlyImageFixture, resume_flux_only_keeps_captures)
+{
+    constexpr const char *kPath = "test_flux_only_resume.aif";
+
+    void *context = create_image(kPath, 0);
+    ASSERT_NE(context, nullptr);
+    ASSERT_EQ(write_capture(context, 0), AARUF_STATUS_OK);
+    ASSERT_EQ(write_capture(context, 1), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_close(context), AARUF_STATUS_OK);
+
+    // Twice, so captures written by a resumed image are kept too
+    for(uint32_t round = 0; round < 2; round++)
+    {
+        context = aaruf_open(kPath, true, "compress=false");
+        ASSERT_NE(context, nullptr);
+        ASSERT_EQ(write_capture(context, 2 + round), AARUF_STATUS_OK);
+        // The captures of the image can be read while more are being added
+        EXPECT_EQ(count_captures(context), 3u + round);
+        ASSERT_EQ(aaruf_close(context), AARUF_STATUS_OK);
+    }
+
+    // Resuming and adding nothing changes nothing
+    context = aaruf_open(kPath, true, "compress=false");
+    ASSERT_NE(context, nullptr);
+    ASSERT_EQ(aaruf_close(context), AARUF_STATUS_OK);
+
+    size_t flux_blocks = 0;
+    for(const IndexEntry &entry : read_index(kPath))
+        if(entry.blockType == FluxDataBlock) flux_blocks++;
+    EXPECT_EQ(flux_blocks, 1u) << "The index must name one flux data block";
+
+    context = aaruf_open(kPath, false, nullptr);
+    ASSERT_NE(context, nullptr);
+    EXPECT_EQ(aaruf_verify_image(context), AARUF_STATUS_OK);
+    EXPECT_EQ(count_captures(context), 4u);
+    for(uint32_t i = 0; i < 4; i++) expect_capture(context, i);
+    EXPECT_EQ(aaruf_close(context), AARUF_STATUS_OK);
+
+    std::remove(kPath);
+}
+
+/// An image with sectors gets its first flux captures, and then more, when resumed. Sectors and captures stay.
+TEST_F(FluxOnlyImageFixture, resume_sector_image_adds_flux)
+{
+    constexpr const char *kPath         = "test_sectors_resume_flux.aif";
+    constexpr uint64_t    kTotalSectors = 16;
+
+    void *context = create_image(kPath, kTotalSectors);
+    ASSERT_NE(context, nullptr);
+
+    uint8_t sector[512];
+    for(uint64_t i = 0; i < kTotalSectors / 2; i++)
+    {
+        fill_pattern(sector, sizeof(sector), static_cast<uint32_t>(i));
+        ASSERT_EQ(aaruf_write_sector(context, i, false, sector, SectorStatusDumped, 512), AARUF_STATUS_OK);
+    }
+    ASSERT_EQ(aaruf_close(context), AARUF_STATUS_OK);
+
+    context = aaruf_open(kPath, true, "compress=false");
+    ASSERT_NE(context, nullptr);
+    ASSERT_EQ(write_capture(context, 0), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_close(context), AARUF_STATUS_OK);
+
+    context = aaruf_open(kPath, true, "compress=false");
+    ASSERT_NE(context, nullptr);
+    for(uint64_t i = kTotalSectors / 2; i < kTotalSectors; i++)
+    {
+        fill_pattern(sector, sizeof(sector), static_cast<uint32_t>(i));
+        ASSERT_EQ(aaruf_write_sector(context, i, false, sector, SectorStatusDumped, 512), AARUF_STATUS_OK);
+    }
+    ASSERT_EQ(write_capture(context, 1), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_close(context), AARUF_STATUS_OK);
+
+    context = aaruf_open(kPath, false, nullptr);
+    ASSERT_NE(context, nullptr);
+    EXPECT_EQ(aaruf_verify_image(context), AARUF_STATUS_OK);
+    EXPECT_EQ(count_captures(context), 2u);
+    expect_capture(context, 0);
+    expect_capture(context, 1);
+
+    for(uint64_t i = 0; i < kTotalSectors; i++)
+    {
+        uint8_t  expected[512];
+        uint32_t length = sizeof(sector);
+        uint8_t  status = 0;
+        fill_pattern(expected, sizeof(expected), static_cast<uint32_t>(i));
+        ASSERT_EQ(aaruf_read_sector(context, i, false, sector, &length, &status), AARUF_STATUS_OK) << "sector " << i;
+        EXPECT_EQ(memcmp(sector, expected, sizeof(expected)), 0) << "sector " << i;
+    }
+    EXPECT_EQ(aaruf_close(context), AARUF_STATUS_OK);
+
+    std::remove(kPath);
+}
+
+/// An image created without sectors that gets no flux capture has nothing: closing it says so, and it does not open.
+TEST_F(FluxOnlyImageFixture, image_with_neither_is_invalid)
+{
+    constexpr const char *kPath = "test_neither.aif";
+
+    void *context = create_image(kPath, 0);
+    ASSERT_NE(context, nullptr);
+    EXPECT_EQ(aaruf_close(context), AARUF_ERROR_FLUX_DATA_NOT_FOUND);
+
+    EXPECT_EQ(aaruf_open(kPath, false, nullptr), nullptr);
+    EXPECT_EQ(aaruf_open(kPath, true, nullptr), nullptr);
+
+    // The same when the captures added were dropped before closing
+    context = create_image(kPath, 0);
+    ASSERT_NE(context, nullptr);
+    ASSERT_EQ(write_capture(context, 0), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_clear_flux_captures(context), AARUF_STATUS_OK);
+    EXPECT_EQ(aaruf_close(context), AARUF_ERROR_FLUX_DATA_NOT_FOUND);
+    EXPECT_EQ(aaruf_open(kPath, false, nullptr), nullptr);
+
+    // An image with sectors is valid even when none was written
+    context = create_image(kPath, 16);
+    ASSERT_NE(context, nullptr);
+    EXPECT_EQ(aaruf_close(context), AARUF_STATUS_OK);
+    context = aaruf_open(kPath, false, nullptr);
+    ASSERT_NE(context, nullptr);
+    EXPECT_EQ(aaruf_close(context), AARUF_STATUS_OK);
+
+    std::remove(kPath);
+}
+
+/// An image of flux captures only whose flux data block cannot be read has nothing left, so it does not open.
+TEST_F(FluxOnlyImageFixture, flux_only_with_damaged_flux_block_does_not_open)
+{
+    constexpr const char *kPath = "test_flux_only_damaged.aif";
+
+    void *context = create_image(kPath, 0);
+    ASSERT_NE(context, nullptr);
+    ASSERT_EQ(write_capture(context, 0), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_close(context), AARUF_STATUS_OK);
+
+    const uint64_t flux_offset = find_block(kPath, FluxDataBlock);
+    ASSERT_NE(flux_offset, 0u);
+
+    // Damage an entry, so the CRC of the block does not match
+    const uint8_t garbage[4] = {0xDE, 0xAD, 0xBE, 0xEF};
+    ASSERT_TRUE(patch_file(kPath, flux_offset + sizeof(FluxHeader), garbage, sizeof(garbage)));
+    EXPECT_EQ(aaruf_open(kPath, false, nullptr), nullptr);
+    EXPECT_EQ(aaruf_open(kPath, true, nullptr), nullptr);
+
+    // Damage the identifier of the block
+    ASSERT_TRUE(patch_file(kPath, flux_offset, garbage, sizeof(garbage)));
+    EXPECT_EQ(aaruf_open(kPath, false, nullptr), nullptr);
+
+    std::remove(kPath);
+}
+
+/// An image whose index names a user data DDT that cannot be loaded has sectors that cannot be read. It must not open
+/// as an image of flux captures only, even when it has flux captures.
+TEST_F(FluxOnlyImageFixture, unreadable_user_data_ddt_is_not_flux_only)
+{
+    constexpr const char *kPath = "test_sectors_flux_damaged_ddt.aif";
+
+    void *context = create_image(kPath, 16);
+    ASSERT_NE(context, nullptr);
+
+    uint8_t sector[512];
+    fill_pattern(sector, sizeof(sector), 9u);
+    ASSERT_EQ(aaruf_write_sector(context, 0, false, sector, SectorStatusDumped, 512), AARUF_STATUS_OK);
+    ASSERT_EQ(write_capture(context, 0), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_close(context), AARUF_STATUS_OK);
+
+    context = aaruf_open(kPath, false, nullptr);
+    ASSERT_NE(context, nullptr);
+    EXPECT_EQ(aaruf_close(context), AARUF_STATUS_OK);
+
+    const uint64_t ddt_offset = find_block(kPath, DeDuplicationTable2);
+    ASSERT_NE(ddt_offset, 0u);
+
+    // A compression this library does not know: the table is skipped, it is not a fatal error by itself
+    const uint16_t unknown_compression = 0x7FFF;
+    ASSERT_TRUE(patch_file(kPath, ddt_offset + offsetof(DdtHeader2, compression), &unknown_compression,
+                           sizeof(unknown_compression)));
+
+    EXPECT_EQ(aaruf_open(kPath, false, nullptr), nullptr);
+    EXPECT_EQ(aaruf_open(kPath, true, nullptr), nullptr);
 
     std::remove(kPath);
 }

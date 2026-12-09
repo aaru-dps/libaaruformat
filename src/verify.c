@@ -235,7 +235,9 @@ AARU_EXPORT int32_t AARU_CALL aaruf_verify_image(void *context)
         IndexEntry *entry = utarray_eltptr(index_entries, i);
         TRACE("Checking block with type %4.4s at position %" PRIu64, (char *)&entry->blockType, entry->offset);
 
-        if(entry->blockType == DeDuplicationTable || entry->blockType == DeDuplicationTable2) has_ddt_block = true;
+        if((entry->blockType == DeDuplicationTable || entry->blockType == DeDuplicationTable2) &&
+           entry->dataType == kDataTypeUserData)
+            has_ddt_block = true;
         if(entry->blockType == FluxDataBlock) has_flux_block = true;
 
         if(aaruf_fseek(ctx->imageStream, (aaru_off_t)entry->offset, SEEK_SET) != 0)

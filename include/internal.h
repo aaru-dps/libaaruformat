@@ -87,6 +87,8 @@ void      process_tape_files_block(aaruformat_context *ctx, const IndexEntry *en
 void      process_tape_partitions_block(aaruformat_context *ctx, const IndexEntry *entry);
 void      process_flux_data_block(aaruformat_context *ctx, const IndexEntry *entry);
 int32_t   flux_map_rebuild_from_entries(aaruformat_context *ctx);
+int32_t   flux_ensure_entries_loaded(aaruformat_context *ctx);
+bool      flux_block_is_indexed(const aaruformat_context *ctx);
 int32_t decode_ddt_entry_v1(aaruformat_context *ctx, uint64_t sector_address, uint64_t *offset, uint64_t *block_offset,
                             uint8_t *sector_status);
 int32_t decode_ddt_entry_v2(aaruformat_context *ctx, uint64_t sector_address, bool negative, uint64_t *offset,

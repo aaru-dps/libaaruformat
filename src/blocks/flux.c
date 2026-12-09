@@ -333,6 +333,7 @@ void process_flux_data_block(aaruformat_context *ctx, const IndexEntry *entry)
     flux_map_clear(ctx);
 
     memset(&ctx->flux_data_header, 0, sizeof(FluxHeader));
+    ctx->flux_entries_on_disk = 0;
 
     // Seek to block
     pos = aaruf_fseek(ctx->imageStream, (aaru_off_t)entry->offset, SEEK_SET);
@@ -387,6 +388,9 @@ void process_flux_data_block(aaruformat_context *ctx, const IndexEntry *entry)
     {
         TRACE("Incorrect CRC found: 0x%" PRIx64 " found, expected 0x%" PRIx64 ", continuing...\n", crc64,
               ctx->flux_data_header.crc64);
+        free(ctx->flux_entries);
+        ctx->flux_entries = NULL;
+        memset(&ctx->flux_data_header, 0, sizeof(FluxHeader));
         return;
     }
 
@@ -398,7 +402,30 @@ void process_flux_data_block(aaruformat_context *ctx, const IndexEntry *entry)
         return;
     }
 
+    // Every entry read from the image has its payload there
+    ctx->flux_entries_on_disk = ctx->flux_data_header.entries;
+
     TRACE("Found %d flux entries at position %" PRIu64 ".\n", ctx->flux_data_header.entries, entry->offset);
+}
+
+/**
+ * @brief Tells whether the index of the image names a flux data block.
+ *
+ * @param ctx Pointer to the aaruformat context.
+ * @return true if the index has a FluxDataBlock entry, false otherwise.
+ * @internal
+ */
+bool flux_block_is_indexed(const aaruformat_context *ctx)
+{
+    if(ctx == NULL || ctx->index_entries == NULL) return false;
+
+    for(unsigned int i = 0; i < utarray_len(ctx->index_entries); i++)
+    {
+        const IndexEntry *entry = (const IndexEntry *)utarray_eltptr(ctx->index_entries, i);
+        if(entry && entry->blockType == FluxDataBlock) return true;
+    }
+
+    return false;
 }
 
 /**
@@ -413,8 +440,10 @@ void process_flux_data_block(aaruformat_context *ctx, const IndexEntry *entry)
  *         or an error code on failure.
  * @internal
  */
-static int32_t ensure_flux_entries_loaded(aaruformat_context *ctx)
+int32_t flux_ensure_entries_loaded(aaruformat_context *ctx)
 {
+    if(ctx == NULL) return AARUF_ERROR_NOT_AARUFORMAT;
+
     // If already loaded, nothing to do
     if(ctx->flux_entries != NULL || ctx->flux_data_header.entries > 0) { return AARUF_STATUS_OK; }
 
@@ -501,7 +530,7 @@ AARU_EXPORT int32_t AARU_CALL aaruf_get_flux_captures(void *context, uint8_t *bu
     }
 
     // Lazy load flux entries if not already loaded
-    int32_t res = ensure_flux_entries_loaded(ctx);
+    int32_t res = flux_ensure_entries_loaded(ctx);
     if(res != AARUF_STATUS_OK)
     {
         TRACE("Exiting aaruf_get_flux_captures() = %d", res);
@@ -643,6 +672,15 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_flux_capture(void *context, uint32_t h
 
     if(ctx->flux_captures == NULL)
     {
+        // First capture added: the captures already in the image (when resuming) are kept, and the new ones go
+        // after them. Loading them is a no-op when they are loaded or when the image has none.
+        if(flux_ensure_entries_loaded(ctx) != AARUF_STATUS_OK && flux_block_is_indexed(ctx))
+        {
+            // Writing a new flux block would drop the captures the image has
+            FATAL("Could not read the flux captures already in the image");
+            return AARUF_ERROR_CANNOT_READ_BLOCK;
+        }
+
         utarray_new(ctx->flux_captures, &FLUX_CAPTURE_RECORD_ICD);
         if(ctx->flux_captures == NULL)
         {
@@ -651,7 +689,8 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_flux_capture(void *context, uint32_t h
         }
     }
 
-    size_t existing_captures = utarray_len(ctx->flux_captures);
+    // Position of the new entry: after the ones stored in the image and the ones added before
+    size_t existing_captures = (size_t)ctx->flux_entries_on_disk + utarray_len(ctx->flux_captures);
     if(existing_captures >= UINT16_MAX)
     {
         FATAL("Flux capture limit exceeded (%zu >= %u)", existing_captures, UINT16_MAX);
@@ -803,6 +842,7 @@ AARU_EXPORT int32_t AARU_CALL aaruf_clear_flux_captures(void *context)
     ctx->flux_entries = NULL;
 
     memset(&ctx->flux_data_header, 0, sizeof(FluxHeader));
+    ctx->flux_entries_on_disk = 0;
 
     TRACE("Exiting aaruf_clear_flux_captures() = AARUF_STATUS_OK");
     return AARUF_STATUS_OK;
@@ -1279,7 +1319,7 @@ AARU_EXPORT int32_t AARU_CALL aaruf_read_flux_capture(void *context, uint32_t he
     }
 
     // Lazy load flux entries if not already loaded
-    int32_t load_res = ensure_flux_entries_loaded(ctx);
+    int32_t load_res = flux_ensure_entries_loaded(ctx);
     if(load_res != AARUF_STATUS_OK)
     {
         TRACE("Exiting aaruf_read_flux_capture() = %d", load_res);

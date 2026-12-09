@@ -386,6 +386,7 @@ typedef struct aaruformat_context
     FluxHeader           flux_data_header;  ///< Flux data header (if present).
     FluxEntry           *flux_entries;      ///< Array of flux entries (flux_data_header.entries elements).
     UT_array            *flux_captures;     ///< Pending flux capture payloads (write path).
+    uint16_t             flux_entries_on_disk;  ///< Leading items of flux_entries whose payload is already in the image.
     FluxCaptureMapEntry *flux_map;          ///< Hash map for flux capture lookup by head/track/subtrack/capture index.
 
     /* Dirty flags (controls write behavior in close.c) */

@@ -128,8 +128,6 @@ int32_t process_ddt_v1(aaruformat_context *ctx, IndexEntry *entry, bool *found_u
         return AARUF_ERROR_CANNOT_READ_BLOCK;
     }
 
-    *found_user_data_ddt = true;
-
     ctx->image_info.ImageSize += ddt_header.cmpLength;
 
     if(entry->dataType == kDataTypeUserData)
@@ -274,6 +272,7 @@ int32_t process_ddt_v1(aaruformat_context *ctx, IndexEntry *entry, bool *found_u
                 if(read_bytes != ddt_header.entries * sizeof(uint64_t))
                 {
                     free(ctx->user_data_ddt);
+                    ctx->user_data_ddt = NULL;
                     TRACE("Could not read deduplication table, continuing...");
                     break;
                 }

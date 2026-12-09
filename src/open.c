@@ -70,7 +70,7 @@ static void cleanup_open_failure(aaruformat_context *ctx)
  * - Initializes block and header caches for efficient reading
  * - Suitable for accessing, extracting, or verifying completed AaruFormat images
  * - File is opened in binary read mode; no modifications possible
- * - Requires valid user data DDT to be present in the image
+ * - Requires a user data DDT (sectors), flux captures, or both to be present in the image
  *
  * **Resume/Write Mode (resume_mode = true):**
  * - Validates and opens an existing image for continued writing (resume operations)
@@ -78,7 +78,8 @@ static void cleanup_open_failure(aaruformat_context *ctx)
  * - Prepares context for additional write operations to incomplete images
  * - Suitable for resuming interrupted image creation or appending to images
  * - File is opened in binary read/write mode for additional data/blocks
- * - Requires the image to be in a valid resumable state (proper headers, valid index, DDT present)
+ * - Requires the image to be in a valid resumable state (proper headers, valid index, DDT or flux captures present)
+ * - An image with flux captures only stays so: sectors cannot be added to it, only more flux captures
  * - Requires image to be in AaruFormat version 2.0 or later (version 1.x images cannot be resumed)
  * - Options string is parsed to configure writing parameters
  * - Checksum contexts are reinitialized based on options if checksums are present
@@ -173,7 +174,7 @@ static void cleanup_open_failure(aaruformat_context *ctx)
  *       - Automatically detects and handles different index formats (v1, v2, v3)
  *       - Backwards compatible with older DIC format identifiers
  *       - Handles both small and large deduplication tables
- *       - Supports optional user data DDT, necessary for sector access
+ *       - The user data DDT is optional when the image has flux captures; sector access needs it
  *
  * @note Block Processing:
  *       - Processes all indexed blocks including data, DDT, geometry, metadata, tracks, CICM, dump hardware, and
@@ -205,8 +206,11 @@ static void cleanup_open_failure(aaruformat_context *ctx)
  *       - Deduplication hash maps are reconstructed from existing DDT entries
  *       - Some checksums (MD5, SHA-1, SHA-256) may need to be recalculated from scratch if resuming
  *
- * @warning The function requires a valid user data deduplication table to be present.
- *          Images without a DDT will fail to open even if otherwise valid.
+ * @warning A valid image has sectors (a user data deduplication table), flux captures, or both.
+ *          An image with neither fails to open (AARUF_ERROR_CANNOT_READ_INDEX), and so does one whose index
+ *          names a user data deduplication table that cannot be read (AARUF_ERROR_CANNOT_READ_BLOCK) or one with
+ *          no such table whose flux data block cannot be read (AARUF_ERROR_FLUX_DATA_NOT_FOUND). In an image with
+ *          flux captures only, the sector functions return AARUF_ERROR_USER_DATA_NOT_PRESENT.
  *
  * @warning File access permissions must be appropriate for the selected mode:
  *          - Read-only mode: File must be readable
@@ -216,7 +220,7 @@ static void cleanup_open_failure(aaruformat_context *ctx)
  * @warning Resume mode has additional validation requirements:
  *          - Image must not be finalized (index must not be marked as complete)
  *          - Image MUST be AaruFormat version 2.x or later (version 1.x images are not supported in resume mode)
- *          - Image must have a valid, reconstructible DDT
+ *          - Image must have a valid, reconstructible DDT, unless it holds flux captures only
  *          - File I/O errors in resume mode may leave the image in an inconsistent state
  *
  * @warning Some memory allocations (version strings, checksum contexts) are optional.
@@ -551,8 +555,9 @@ AARU_EXPORT void *AARU_CALL aaruf_open(const char *filepath, const bool resume_m
               entry->dataType, entry->offset);
     }
 
-    bool found_user_data_ddt  = false;
-    bool has_flux_block       = false;
+    bool       found_user_data_ddt   = false;
+    bool       user_data_ddt_indexed = false;
+    bool       has_flux_block        = false;
     bool       has_twin_table     = false;
     IndexEntry twin_table_entry;
     memset(&twin_table_entry, 0, sizeof(IndexEntry));
@@ -560,6 +565,11 @@ AARU_EXPORT void *AARU_CALL aaruf_open(const char *filepath, const bool resume_m
     for(i = 0; i < utarray_len(index_entries); i++)
     {
         IndexEntry *entry = utarray_eltptr(index_entries, i);
+
+        // The image says it has sectors, whether or not their table can be read
+        if((entry->blockType == DeDuplicationTable || entry->blockType == DeDuplicationTable2) &&
+           entry->dataType == kDataTypeUserData)
+            user_data_ddt_indexed = true;
 
         if(aaruf_fseek(ctx->imageStream, (aaru_off_t)entry->offset, SEEK_SET) != 0 ||
            aaruf_ftell(ctx->imageStream) != (aaru_off_t)entry->offset)
@@ -697,8 +707,20 @@ AARU_EXPORT void *AARU_CALL aaruf_open(const char *filepath, const bool resume_m
 
     ctx->index_entries = index_entries;
 
+    // A valid image has sectors (a user data DDT), flux captures, or both
     if(!found_user_data_ddt)
     {
+        if(user_data_ddt_indexed)
+        {
+            // Never open it as a flux-only image: its sectors would silently disappear
+            FATAL("Could not read the user data deduplication table named by the index, aborting...");
+            cleanup_open_failure(ctx);
+            aaruf_set_open_error(AARUF_ERROR_CANNOT_READ_BLOCK);
+
+            TRACE("Exiting aaruf_open() = NULL");
+            return NULL;
+        }
+
         if(!has_flux_block)
         {
             FATAL("Could not find user data deduplication table or flux data, aborting...");
@@ -709,9 +731,22 @@ AARU_EXPORT void *AARU_CALL aaruf_open(const char *filepath, const bool resume_m
             return NULL;
         }
 
+        // The flux captures are all this image has, so they must be readable
+        if(flux_ensure_entries_loaded(ctx) != AARUF_STATUS_OK)
+        {
+            FATAL("No user data deduplication table and the flux data block cannot be read, aborting...");
+            cleanup_open_failure(ctx);
+            aaruf_set_open_error(AARUF_ERROR_FLUX_DATA_NOT_FOUND);
+
+            TRACE("Exiting aaruf_open() = NULL");
+            return NULL;
+        }
+
         TRACE("No user data DDT found but flux data present, opening as flux-only image");
         ctx->no_user_data_ddt = true;
-        /* image_info.Sectors stays 0; biggestSectorSize stays 0; sector APIs will reject. */
+        /* image_info.Sectors stays 0; biggestSectorSize stays 0; sector APIs will reject.
+         * The alignment is kept in the (otherwise unused) DDT header too, as aaruf_create() does. */
+        ctx->user_data_ddt_header.blockAlignmentShift = ctx->header.blockAlignmentShift;
     }
 
     if(header_biggest_sector_size(&ctx->header) != 0)

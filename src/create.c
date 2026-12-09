@@ -107,7 +107,7 @@ static void cleanup_failed_create(aaruformat_context *ctx)
  * **Block Media (is_tape = false):**
  * - Initializes full DDT (Deduplication Table) version 2 for sector-level deduplication
  * - Allocates primary DDT table (userDataDdtMini or userDataDdtBig) as a preallocated array
- * - Configures multi-level DDT support for large images (> 138,412,552 sectors)
+ * - Configures multi-level DDT support for large images (8,388,608 sectors or more)
  * - Enables optional deduplication hash map for detecting duplicate sectors
  * - Reserves space for DDT at the beginning of the file (after header, block-aligned)
  * - Data blocks start after DDT table to maintain sequential layout
@@ -140,8 +140,8 @@ static void cleanup_failed_create(aaruformat_context *ctx)
  *
  * **DDT Configuration (Block Media Only):**
  * The function automatically selects optimal DDT parameters:
- * - Single-level DDT (tableShift=0): For images < 138,412,552 sectors
- * - Multi-level DDT (tableShift=22): For images ≥ 138,412,552 sectors
+ * - Single-level DDT (tableShift=0): For images < 8,388,608 sectors
+ * - Multi-level DDT (tableShift=22): For images ≥ 8,388,608 sectors
  *
  * The DDT offset calculation ensures proper alignment:
  * - Primary DDT placed immediately after header (block-aligned)
@@ -162,6 +162,12 @@ static void cleanup_failed_create(aaruformat_context *ctx)
  * @param user_sectors Number of user data sectors/blocks in the image. This is the main
  *                     data area excluding negative (lead-in) and overflow (lead-out) regions.
  *                     For tape media, this may be an estimate as the final size is often unknown.
+ *                     When this, negative_sectors and overflow_sectors are all zero and is_tape is false, the
+ *                     image holds flux captures only: it has no user data DDT, the sector functions return
+ *                     AARUF_ERROR_USER_DATA_NOT_PRESENT, and at least one flux capture must be added with
+ *                     aaruf_write_flux_capture() before closing, or aaruf_close() returns
+ *                     AARUF_ERROR_FLUX_DATA_NOT_FOUND because an image with neither sectors nor flux captures is
+ *                     not valid.
  *
  * @param negative_sectors Number of negative sectors (typically lead-in area for optical media).
  *                         Set to 0 for media types without lead-in areas. Not used for tape media.
@@ -239,7 +245,7 @@ static void cleanup_failed_create(aaruformat_context *ctx)
  *       - Uses DDT version 2 format with configurable compression and alignment
  *       - Calculates optimal table sizes based on sector counts and shift parameters
  *       - All DDT entries are initialized to zero (indicating unallocated sectors)
- *       - Multi-level DDT is used for images with ≥ 138,412,552 total sectors
+ *       - Multi-level DDT is used for images with ≥ 8,388,608 total sectors
  *       - Single-level DDT is used for smaller images for efficiency
  *       - DDT is a fixed-size preallocated array written to file at known offset
  *
