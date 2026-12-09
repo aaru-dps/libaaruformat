@@ -42,6 +42,9 @@
  * @param sector_size Size in bytes of the sectors in the block.
  * @return Maximum number of sectors in the block.
  */
+static int32_t write_sector_long(void *context, uint64_t sector_address, bool negative, const uint8_t *data,
+                                 uint8_t sector_status, uint32_t length);
+
 /**
  * Forgets the checksums loaded from the image and takes their block out of the index. Does nothing for the checksums
  * being calculated for a new image, which are only stored when the image is closed.
@@ -242,6 +245,19 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector(void *context, uint64_t sector_
         return AARUF_ERROR_USER_DATA_NOT_PRESENT;
     }
 
+    // A sector with no data cannot be stored in a block, nor read back
+    if(length == 0)
+    {
+        FATAL("Sector length is zero");
+
+        TRACE("Exiting aaruf_write_sector() = AARUF_ERROR_INVALID_SECTOR_LENGTH");
+        return AARUF_ERROR_INVALID_SECTOR_LENGTH;
+    }
+
+    // The number of blocks of a tape is only an estimate when the image is created: it grows as they are written
+    if(ctx->is_tape && !negative && sector_address >= ctx->image_info.Sectors && sector_address < UINT64_MAX)
+        ctx->image_info.Sectors = sector_address + 1;
+
     if(negative && sector_address > ctx->user_data_ddt_header.negative)
     {
         FATAL("Sector address out of bounds");
@@ -271,6 +287,19 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector(void *context, uint64_t sector_
     // The checksums read from a resumed image describe the user sectors as they were: once one is written they are no
     // longer true, and they cannot be calculated again, so the image is left without them
     if(!ctx->twin_write_active && !negative && sector_address < ctx->image_info.Sectors) drop_loaded_checksums(ctx);
+
+    // The checksums of an image written with long sectors are calculated over the long sectors: a user sector written
+    // without its long form cannot be part of them, so they are dropped
+    if(ctx->writing_long && !ctx->long_write_active && !ctx->rewinded && !ctx->twin_write_active && !negative &&
+       sector_address < ctx->image_info.Sectors)
+    {
+        TRACE("Short sector written to an image of long sectors, disabling checksums");
+        ctx->rewinded           = true;
+        ctx->calculating_md5    = false;
+        ctx->calculating_sha1   = false;
+        ctx->calculating_sha256 = false;
+        ctx->calculating_blake3 = false;
+    }
 
     // Twins (instances #1..n-1) never take part in rewind detection nor in the image checksums. Long sectors did their
     // own rewind detection before coming here: doing it again would see the same sector twice and drop the checksums
@@ -418,6 +447,7 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector(void *context, uint64_t sector_
         if(error != AARUF_STATUS_OK)
         {
             FATAL("Error closing current block: %d", error);
+            free(decrypted_buffer);
 
             TRACE("Exiting aaruf_write_sector() = %d", error);
             return error;
@@ -483,6 +513,7 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector(void *context, uint64_t sector_
                                   ddt_status, &ddt_entry);
         if(!ddt_ok)
         {
+            free(decrypted_buffer);
             TRACE("Exiting aaruf_write_sector() = AARUF_ERROR_CANNOT_SET_DDT_ENTRY");
             return AARUF_ERROR_CANNOT_SET_DDT_ENTRY;
         }
@@ -504,6 +535,7 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector(void *context, uint64_t sector_
 
     if(!ddt_ok)
     {
+        free(decrypted_buffer);
         TRACE("Exiting aaruf_write_sector() = AARUF_ERROR_CANNOT_SET_DDT_ENTRY");
         return AARUF_ERROR_CANNOT_SET_DDT_ENTRY;
     }
@@ -568,6 +600,7 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector(void *context, uint64_t sector_
         if(ctx->writing_buffer == NULL)
         {
             FATAL("Could not allocate memory");
+            free(decrypted_buffer);
 
             TRACE("Exiting aaruf_write_sector() = AARUF_ERROR_NOT_ENOUGH_MEMORY");
             return AARUF_ERROR_NOT_ENOUGH_MEMORY;
@@ -845,6 +878,24 @@ AARU_EXPORT int32_t AARU_CALL aaruf_set_compression(void *context, const bool en
  */
 AARU_EXPORT int32_t AARU_CALL aaruf_write_sector_long(void *context, uint64_t sector_address, bool negative,
                                                       const uint8_t *data, uint8_t sector_status, uint32_t length)
+{
+    aaruformat_context *ctx = context;
+
+    // Tells aaruf_write_sector() that the user data it gets comes from a long sector
+    const bool valid = ctx != NULL && ctx->magic == AARU_MAGIC;
+
+    if(valid) ctx->long_write_active = true;
+
+    const int32_t res = write_sector_long(context, sector_address, negative, data, sector_status, length);
+
+    if(valid) ctx->long_write_active = false;
+
+    return res;
+}
+
+/** Does the work of aaruf_write_sector_long(). */
+static int32_t write_sector_long(void *context, uint64_t sector_address, bool negative, const uint8_t *data,
+                                 uint8_t sector_status, uint32_t length)
 {
     TRACE("Entering aaruf_write_sector_long(%p, %" PRIu64 ", %d, %p, %u, %u)", context, sector_address, negative, data,
           sector_status, length);

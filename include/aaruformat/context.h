@@ -364,6 +364,7 @@ typedef struct aaruformat_context
     bool        is_writing;          ///< True if context opened/created for writing.
     bool        rewinded;            ///< True if stream has been rewound after open (write path).
     bool        writing_long;        ///< True if writing long sectors
+    bool        long_write_active;   ///< True while aaruf_write_sector_long() is running
     bool        block_zero_written;  ///< True if block zero has been written (writing path).
     int32_t (*finalize_write)(struct aaruformat_context *ctx);  ///< Writer finalization hook (NULL for reader).
 

@@ -1907,6 +1907,104 @@ TEST(CreateImageMetadata, JsonSizeQueryWithoutBuffer)
     remove(kFilename);
 }
 
+/// A sector with no data cannot be stored: writing one is refused.
+TEST(CreateImageSectors, ZeroLengthSectorIsRefused)
+{
+    const char *kFilename = "test_zero_length.aif";
+    void       *ctx       = aaruf_create(kFilename, 1, 512, 4, 0, 0, "deduplicate=false;compress=false",
+                                         reinterpret_cast<const uint8_t *>("gtest"), 5, 0, 0, false);
+    ASSERT_NE(ctx, nullptr);
+
+    uint8_t sector[512] = {0};
+    EXPECT_EQ(aaruf_write_sector(ctx, 0, false, sector, SectorStatusDumped, 0), AARUF_ERROR_INVALID_SECTOR_LENGTH);
+    EXPECT_EQ(aaruf_write_sector(ctx, 0, false, sector, SectorStatusDumped, sizeof(sector)), AARUF_STATUS_OK);
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}
+
+/// The number of blocks of a tape is an estimate when the image is created: more can be written.
+TEST(CreateImageTape, BlocksBeyondTheEstimateAreWritten)
+{
+    const char        *kFilename = "test_tape_beyond_estimate.aif";
+    constexpr uint64_t kEstimate = 4;
+    constexpr uint64_t kBlocks   = 12;
+    void *ctx = aaruf_create(kFilename, 6 /* UnknownTape */, 512, kEstimate, 0, 0, "deduplicate=false;compress=false",
+                             reinterpret_cast<const uint8_t *>("gtest"), 5, 0, 0, true);
+    ASSERT_NE(ctx, nullptr);
+
+    uint8_t block[512];
+    uint8_t read_back[512];
+
+    for(uint64_t i = 0; i < kBlocks; i++)
+    {
+        memset(block, static_cast<int>(i + 1), sizeof(block));
+        ASSERT_EQ(aaruf_write_sector(ctx, i, false, block, SectorStatusDumped, sizeof(block)), AARUF_STATUS_OK) << i;
+    }
+
+    // Also readable while the image is being written
+    uint32_t length = sizeof(read_back);
+    uint8_t  status = 0;
+    ASSERT_EQ(aaruf_read_sector(ctx, kBlocks - 1, false, read_back, &length, &status), AARUF_STATUS_OK);
+    EXPECT_EQ(read_back[0], kBlocks);
+
+    uint64_t sectors = 0;
+    ASSERT_EQ(aaruf_get_user_sectors(ctx, &sectors), AARUF_STATUS_OK);
+    EXPECT_EQ(sectors, kBlocks);
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+    ASSERT_EQ(aaruf_get_user_sectors(ctx, &sectors), AARUF_STATUS_OK);
+    EXPECT_EQ(sectors, kBlocks);
+
+    for(uint64_t i = 0; i < kBlocks; i++)
+    {
+        length = sizeof(read_back);
+        ASSERT_EQ(aaruf_read_sector(ctx, i, false, read_back, &length, &status), AARUF_STATUS_OK) << i;
+        memset(block, static_cast<int>(i + 1), sizeof(block));
+        EXPECT_EQ(memcmp(read_back, block, sizeof(block)), 0) << i;
+    }
+
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}
+
+/// The checksums of an image of long sectors cover the long sectors: a user sector written without its long form
+/// leaves the image without checksums, not with checksums that miss it.
+TEST(CreateImageChecksums, ShortSectorAmongLongOnesDropsChecksums)
+{
+    const char        *kFilename = "test_long_short_checksums.aif";
+    constexpr uint64_t kSectors  = 8;
+    void *ctx = aaruf_create(kFilename, 11 /* CDDA */, 2352, kSectors, 0, 0, "deduplicate=false;compress=false;md5=true",
+                             reinterpret_cast<const uint8_t *>("gtest"), 5, 0, 0, false);
+    ASSERT_NE(ctx, nullptr);
+
+    TrackEntry track{};
+    track.sequence = 1;
+    track.type     = kTrackTypeAudio;
+    track.start    = 0;
+    track.end      = static_cast<int64_t>(kSectors) - 1;
+    track.session  = 1;
+    ASSERT_EQ(aaruf_set_tracks(ctx, &track, 1), AARUF_STATUS_OK);
+
+    uint8_t sector[2352];
+    for(uint64_t i = 0; i < kSectors - 1; i++)
+    {
+        memset(sector, static_cast<int>(i + 1), sizeof(sector));
+        ASSERT_EQ(aaruf_write_sector_long(ctx, i, false, sector, SectorStatusDumped, sizeof(sector)), AARUF_STATUS_OK);
+    }
+
+    memset(sector, 0x7F, sizeof(sector));
+    ASSERT_EQ(aaruf_write_sector(ctx, kSectors - 1, false, sector, SectorStatusDumped, sizeof(sector)), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+    EXPECT_FALSE(static_cast<aaruformat_context *>(ctx)->checksums.hasMd5);
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}
+
 /// Very small blocks do not compress: LZMA makes them bigger, which must not write past the buffer given to it.
 TEST(CreateImageSectors, TinyBlocksWithLzma)
 {
