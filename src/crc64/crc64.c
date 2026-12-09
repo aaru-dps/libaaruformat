@@ -22,6 +22,9 @@
 
 #include "log.h"
 
+/// Biggest length given at once to the accelerated routines, which take it as a long.
+#define CRC64_MAX_CHUNK 0x40000000U
+
 /**
  * @brief Initializes a CRC64 context.
  *
@@ -59,6 +62,16 @@ AARU_EXPORT int AARU_CALL aaruf_crc64_update(crc64_ctx *ctx, const uint8_t *data
     {
         TRACE("Exiting aaruf_crc64_update() = -1");
         return -1;
+    }
+
+    // The accelerated routines take the length as a long, which has 32 bits on Windows and on 32-bit platforms:
+    // 2 GiB or more would be negative, and nothing would be calculated
+    while(len > CRC64_MAX_CHUNK)
+    {
+        if(aaruf_crc64_update(ctx, data, CRC64_MAX_CHUNK) != 0) return -1;
+
+        data += CRC64_MAX_CHUNK;
+        len -= CRC64_MAX_CHUNK;
     }
 
 #if defined(__x86_64__) || defined(__amd64) || defined(_M_AMD64) || defined(_M_X64) || defined(__I386__) || \
