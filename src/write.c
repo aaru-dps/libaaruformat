@@ -242,8 +242,9 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector(void *context, uint64_t sector_
 
     if(length > header_biggest_sector_size(&ctx->header)) set_header_biggest_sector_size(&ctx->header, length);
 
-    // Twins (instances #1..n-1) never take part in rewind detection nor in the image checksums
-    if(!ctx->rewinded && !ctx->twin_write_active)
+    // Twins (instances #1..n-1) never take part in rewind detection nor in the image checksums. Long sectors did their
+    // own rewind detection before coming here: doing it again would see the same sector twice and drop the checksums
+    if(!ctx->rewinded && !ctx->twin_write_active && !ctx->writing_long)
     {
         // disable checksums on first encounter of decrypted/generable sectors
         if(sector_status == SectorStatusUnencrypted || sector_status == SectorStatusGenerable)
@@ -285,30 +286,30 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector(void *context, uint64_t sector_
     }
 
     // Calculate MD5 on-the-fly if requested and sector is within user sectors (not negative or overflow)
-    if(ctx->calculating_md5 && !negative && sector_address <= ctx->image_info.Sectors && !ctx->writing_long &&
+    if(ctx->calculating_md5 && !negative && sector_address < ctx->image_info.Sectors && !ctx->writing_long &&
        !ctx->twin_write_active)
         aaruf_md5_update(&ctx->md5_context, data, length);
     // Calculate SHA1 on-the-fly if requested and sector is within user sectors (not negative or overflow)
-    if(ctx->calculating_sha1 && !negative && sector_address <= ctx->image_info.Sectors && !ctx->writing_long &&
+    if(ctx->calculating_sha1 && !negative && sector_address < ctx->image_info.Sectors && !ctx->writing_long &&
        !ctx->twin_write_active)
         aaruf_sha1_update(&ctx->sha1_context, data, length);
     // Calculate SHA256 on-the-fly if requested and sector is within user sectors (not negative or overflow)
-    if(ctx->calculating_sha256 && !negative && sector_address <= ctx->image_info.Sectors && !ctx->writing_long &&
+    if(ctx->calculating_sha256 && !negative && sector_address < ctx->image_info.Sectors && !ctx->writing_long &&
        !ctx->twin_write_active)
         aaruf_sha256_update(&ctx->sha256_context, data, length);
     // Calculate SpamSum on-the-fly if requested and sector is within user sectors (not negative or overflow)
-    if(ctx->calculating_spamsum && !negative && sector_address <= ctx->image_info.Sectors && !ctx->writing_long &&
+    if(ctx->calculating_spamsum && !negative && sector_address < ctx->image_info.Sectors && !ctx->writing_long &&
        !ctx->twin_write_active)
         aaruf_spamsum_update(ctx->spamsum_context, data, length);
     // Calculate BLAKE3 on-the-fly if requested and sector is within user sectors (not negative or overflow)
-    if(ctx->calculating_blake3 && !negative && sector_address <= ctx->image_info.Sectors && !ctx->writing_long &&
+    if(ctx->calculating_blake3 && !negative && sector_address < ctx->image_info.Sectors && !ctx->writing_long &&
        !ctx->twin_write_active)
         blake3_hasher_update(ctx->blake3_context, data, length);
 
     // Mark checksum block as dirty if any checksums are being calculated
     if((ctx->calculating_md5 || ctx->calculating_sha1 || ctx->calculating_sha256 || ctx->calculating_spamsum ||
         ctx->calculating_blake3) &&
-       !negative && sector_address <= ctx->image_info.Sectors && !ctx->writing_long && !ctx->twin_write_active)
+       !negative && sector_address < ctx->image_info.Sectors && !ctx->writing_long && !ctx->twin_write_active)
         ctx->dirty_checksum_block = true;
 
     // PS3 decryption: if caller sends encrypted data marked as "to be stored decrypted"
@@ -993,23 +994,23 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector_long(void *context, uint64_t se
             }
 
             // Calculate MD5 on-the-fly if requested and sector is within user sectors (not negative or overflow)
-            if(ctx->calculating_md5 && !negative && sector_address <= ctx->image_info.Sectors &&
+            if(ctx->calculating_md5 && !negative && sector_address < ctx->image_info.Sectors &&
                !ctx->twin_write_active)
                 aaruf_md5_update(&ctx->md5_context, data, length);
             // Calculate SHA1 on-the-fly if requested and sector is within user sectors (not negative or overflow)
-            if(ctx->calculating_sha1 && !negative && sector_address <= ctx->image_info.Sectors &&
+            if(ctx->calculating_sha1 && !negative && sector_address < ctx->image_info.Sectors &&
                !ctx->twin_write_active)
                 aaruf_sha1_update(&ctx->sha1_context, data, length);
             // Calculate SHA256 on-the-fly if requested and sector is within user sectors (not negative or overflow)
-            if(ctx->calculating_sha256 && !negative && sector_address <= ctx->image_info.Sectors &&
+            if(ctx->calculating_sha256 && !negative && sector_address < ctx->image_info.Sectors &&
                !ctx->twin_write_active)
                 aaruf_sha256_update(&ctx->sha256_context, data, length);
             // Calculate SpamSum on-the-fly if requested and sector is within user sectors (not negative or overflow)
-            if(ctx->calculating_spamsum && !negative && sector_address <= ctx->image_info.Sectors &&
+            if(ctx->calculating_spamsum && !negative && sector_address < ctx->image_info.Sectors &&
                !ctx->twin_write_active)
                 aaruf_spamsum_update(ctx->spamsum_context, data, length);
             // Calculate BLAKE3 on-the-fly if requested and sector is within user sectors (not negative or overflow)
-            if(ctx->calculating_blake3 && !negative && sector_address <= ctx->image_info.Sectors &&
+            if(ctx->calculating_blake3 && !negative && sector_address < ctx->image_info.Sectors &&
                !ctx->twin_write_active)
                 blake3_hasher_update(ctx->blake3_context, data, length);
 

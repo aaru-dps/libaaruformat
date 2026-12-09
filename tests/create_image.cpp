@@ -1746,6 +1746,86 @@ TEST(CreateImageChecksums, NegativeSectorsKeepChecksums)
     remove(kFilename);
 }
 
+/// Overflow sectors are not part of the image checksums: the first one must not be hashed after the last user sector.
+TEST(CreateImageChecksums, OverflowSectorsAreNotChecksummed)
+{
+    const char        *kFilename = "test_overflow_checksums.aif";
+    constexpr uint64_t kSectors  = 32;
+    constexpr uint64_t kOverflow = 3;
+    void *ctx = aaruf_create(kFilename, 1, 512, kSectors, 0, kOverflow, "deduplicate=false;compress=false;md5=true",
+                             reinterpret_cast<const uint8_t *>("gtest"), 5, 0, 0, false);
+    ASSERT_NE(ctx, nullptr);
+
+    uint8_t sector[512];
+    md5_ctx md5;
+    aaruf_md5_init(&md5);
+
+    for(uint64_t i = 0; i < kSectors + kOverflow; i++)
+    {
+        memset(sector, static_cast<int>(i + 1), sizeof(sector));
+        if(i < kSectors) aaruf_md5_update(&md5, sector, sizeof(sector));
+        ASSERT_EQ(aaruf_write_sector(ctx, i, false, sector, SectorStatusDumped, sizeof(sector)), AARUF_STATUS_OK);
+    }
+
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    unsigned char expected[16];
+    aaruf_md5_final(&md5, expected);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+    const auto *actx = static_cast<aaruformat_context *>(ctx);
+    ASSERT_TRUE(actx->checksums.hasMd5);
+    EXPECT_EQ(memcmp(actx->checksums.md5, expected, sizeof(expected)), 0);
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}
+
+/// Long CD sectors written in order must keep the image checksums, calculated over the long user sectors only.
+TEST(CreateImageChecksums, LongCdSectorsKeepChecksums)
+{
+    const char        *kFilename = "test_long_cd_checksums.aif";
+    constexpr uint64_t kSectors  = 16;
+    constexpr uint64_t kOverflow = 2;
+    void *ctx = aaruf_create(kFilename, 11 /* CDDA */, 2352, kSectors, 0, kOverflow,
+                             "deduplicate=false;compress=false;md5=true;sha1=true",
+                             reinterpret_cast<const uint8_t *>("gtest"), 5, 0, 0, false);
+    ASSERT_NE(ctx, nullptr);
+
+    TrackEntry track{};
+    track.sequence = 1;
+    track.type     = kTrackTypeAudio;
+    track.start    = 0;
+    track.end      = static_cast<int64_t>(kSectors) - 1;
+    track.session  = 1;
+    ASSERT_EQ(aaruf_set_tracks(ctx, &track, 1), AARUF_STATUS_OK);
+
+    uint8_t sector[2352];
+    md5_ctx md5;
+    aaruf_md5_init(&md5);
+
+    for(uint64_t i = 0; i < kSectors + kOverflow; i++)
+    {
+        for(size_t b = 0; b < sizeof(sector); b++) sector[b] = static_cast<uint8_t>(b * 7 + i * 13 + 1);
+        if(i < kSectors) aaruf_md5_update(&md5, sector, sizeof(sector));
+        ASSERT_EQ(aaruf_write_sector_long(ctx, i, false, sector, SectorStatusDumped, sizeof(sector)), AARUF_STATUS_OK);
+    }
+
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    unsigned char expected[16];
+    aaruf_md5_final(&md5, expected);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+    const auto *actx = static_cast<aaruformat_context *>(ctx);
+    ASSERT_TRUE(actx->checksums.hasMd5);
+    EXPECT_TRUE(actx->checksums.hasSha1);
+    EXPECT_EQ(memcmp(actx->checksums.md5, expected, sizeof(expected)), 0);
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}
+
 /*
  * Sectors are not limited to 64 KiB. Variable-sized tape blocks larger than that (QIC-150 dumps reach 256 KiB) must
  * read back correctly, both while the image is being written and after reopening it, and the header must record the
