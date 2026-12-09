@@ -483,7 +483,8 @@ static void ec_write_batch_parity(aaruformat_context *ctx,
         uint32_t read_size = sizes[k] > shard_size ? shard_size : sizes[k];
         fread(shard_buf, read_size, 1, ctx->imageStream);
 
-        uint64_t shard_crc = aaruf_crc64_data(shard_buf, shard_size);
+        /* Over the on-disk bytes of the block only, not over the zero padding of the shard */
+        uint64_t shard_crc = aaruf_crc64_data(shard_buf, read_size);
 
         StripeDataBlockEntry entry;
         entry.offset = offsets[k]; entry.onDiskSize = sizes[k]; entry.shardCrc64 = shard_crc;
@@ -861,8 +862,11 @@ int32_t ec_recover_raw_block(aaruformat_context *ctx, uint64_t block_offset,
         uint32_t read_size = de->onDiskSize > group_shard_size ? group_shard_size : de->onDiskSize;
         aaruf_fseek(ctx->imageStream, (aaru_off_t)de->offset, SEEK_SET);
         if(fread(shards[k], read_size, 1, ctx->imageStream) != 1) { present[k] = 0; continue; }
-        uint64_t crc = aaruf_crc64_data(shards[k], de->onDiskSize);
-        present[k] = (crc == de->shardCrc64) ? 1 : 0;
+        present[k] = aaruf_crc64_data(shards[k], read_size) == de->shardCrc64 ? 1 : 0;
+
+        /* Images written before version 1.0 calculated the CRC of these groups over the whole zero-padded shard */
+        if(!present[k] && read_size < group_shard_size)
+            present[k] = aaruf_crc64_data(shards[k], group_shard_size) == de->shardCrc64 ? 1 : 0;
     }
 
     for(uint16_t k = stripe->actual_k; k < group_K; k++)
@@ -1300,8 +1304,12 @@ void ec_load_ecmb(aaruformat_context *ctx)
  * Data block recovery (read path)
  * ========================================================================= */
 
-int32_t ec_recover_data_block(aaruformat_context *ctx, uint64_t block_offset, uint64_t offset,
-                              uint8_t *data, uint32_t *length, uint8_t sector_status)
+/**
+ * @brief Recovers a damaged data block from its stripe and places it, with its header, in the block caches.
+ *
+ * The caller then reads the sector from the caches as it does for any other block.
+ */
+int32_t ec_recover_data_block(aaruformat_context *ctx, uint64_t block_offset)
 {
     if(!ctx->ec_recovery_available || ctx->ec_recovery_in_progress) return AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK;
 
@@ -1501,31 +1509,20 @@ int32_t ec_recover_data_block(aaruformat_context *ctx, uint64_t block_offset, ui
     {
         /* Verify recovered uncompressed data CRC64 */
         uint64_t block_crc = aaruf_crc64_data(block, recovered_header.length);
-        if(block_crc == recovered_header.crc64)
+        BlockHeader *cached_hdr = block_crc == recovered_header.crc64 ? (BlockHeader *)malloc(sizeof(BlockHeader)) : NULL;
+
+        if(cached_hdr)
         {
-            /* Extract the requested sector */
-            uint32_t sector_size = recovered_header.sectorSize;
-            if(sector_size > 0 && offset * sector_size + sector_size <= recovered_header.length)
-            {
-                memcpy(data, block + offset * sector_size, sector_size);
-                *length = sector_size;
-                result = AARUF_STATUS_OK;
+            /* Cache the recovered block and its header: the caller reads the sector from them as from any other
+             * block, and later reads of the same block do not trigger recovery again. */
+            memcpy(cached_hdr, &recovered_header, sizeof(BlockHeader));
+            add_to_cache_uint64(&ctx->block_cache, block_offset, block, recovered_header.length);
+            add_to_cache_uint64(&ctx->block_header_cache, block_offset, cached_hdr, sizeof(BlockHeader));
 
-                /* Cache the recovered block so subsequent sector reads from the same
-                 * block don't re-trigger recovery (this is the critical optimization). */
-                add_to_cache_uint64(&ctx->block_cache, block_offset, block, recovered_header.length);
-
-                /* Also cache the recovered BlockHeader */
-                BlockHeader *cached_hdr = (BlockHeader *)malloc(sizeof(BlockHeader));
-                if(cached_hdr)
-                {
-                    memcpy(cached_hdr, &recovered_header, sizeof(BlockHeader));
-                    add_to_cache_uint64(&ctx->block_header_cache, block_offset, cached_hdr, sizeof(BlockHeader));
-                }
-
-                block = NULL; /* Ownership transferred to cache — don't free */
-            }
+            block  = NULL; /* Ownership transferred to cache — don't free */
+            result = AARUF_STATUS_OK;
         }
+
         free(block); /* Only frees if not transferred to cache */
     }
 

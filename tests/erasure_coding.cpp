@@ -499,6 +499,179 @@ TEST_F(ErasureCodingTest, RecoverCorruptedTracksBlockOnOpen)
     remove(kFilename);
 }
 
+namespace
+{
+/// Offsets of the blocks in the index of an image that match a block type (and a data type, unless it is negative).
+std::vector<uint64_t> IndexedBlockOffsets(const char *path, const uint32_t block_type, const int32_t data_type)
+{
+    std::vector<uint64_t> offsets;
+    void                 *ctx = aaruf_open(path, false, nullptr);
+    if(ctx == nullptr) return offsets;
+
+    const auto *actx = static_cast<aaruformat_context *>(ctx);
+    for(unsigned i = 0; i < utarray_len(actx->index_entries); i++)
+    {
+        const auto *entry = static_cast<IndexEntry *>(utarray_eltptr(actx->index_entries, i));
+        if(entry->blockType == block_type && (data_type < 0 || entry->dataType == data_type))
+            offsets.push_back(entry->offset);
+    }
+
+    aaruf_close(ctx);
+    return offsets;
+}
+
+/// Inverts bytes of a file.
+void FlipBytes(const char *path, const uint64_t offset, const size_t count)
+{
+    FILE *file = fopen(path, "r+b");
+    ASSERT_NE(file, nullptr);
+    for(size_t i = 0; i < count; i++)
+    {
+        ASSERT_EQ(fseek(file, static_cast<long>(offset + i), SEEK_SET), 0);
+        const int byte = fgetc(file);
+        ASSERT_NE(byte, EOF);
+        ASSERT_EQ(fseek(file, static_cast<long>(offset + i), SEEK_SET), 0);
+        fputc(byte ^ 0xFF, file);
+    }
+    fclose(file);
+}
+
+void FillTag(std::vector<uint8_t> &tag, const int32_t type)
+{
+    uint32_t state = static_cast<uint32_t>(type) * 2654435761U + 7;
+    for(uint8_t &byte : tag)
+    {
+        state = state * 1103515245U + 12345U;
+        byte  = static_cast<uint8_t>(state >> 16);
+    }
+}
+}  // namespace
+
+/**
+ * @test Media tags of different sizes share one erasure coding group. Damaging any one of them, in its header or in
+ * its data, compressed or not, must leave them all readable: the other blocks of the group, shorter than the shard,
+ * must still be recognised as healthy.
+ */
+TEST_F(ErasureCodingTest, RecoverCorruptedMediaTagAmongDifferentSizes)
+{
+    const char             *kFilename = "ec_tags_output.aif";
+    const char             *kDamaged  = "ec_tags_damaged.aif";
+    constexpr int32_t       kTypes[]  = {1, 2, 3, 4, 5};
+    constexpr uint32_t      kSizes[]  = {96, 4000, 700, 2048, 33};
+    constexpr size_t        kTags     = sizeof(kTypes) / sizeof(kTypes[0]);
+
+    for(const char *options : {"deduplicate=false;compress=false", "deduplicate=false;compress=true",
+                               "deduplicate=false;compress=true;zstd=true"})
+    {
+        SCOPED_TRACE(options);
+
+        void *ctx = aaruf_create(kFilename, 1, 512, 64, 0, 0, options, (const uint8_t *)"gtest_ec", 8, 0, 1, false);
+        ASSERT_NE(ctx, nullptr);
+        ASSERT_EQ(aaruf_set_erasure_coding(ctx, 1 /* RS-Vandermonde */, 4, 1), AARUF_STATUS_OK);
+
+        uint8_t sector[512];
+        for(uint64_t i = 0; i < 64; i++)
+        {
+            memset(sector, static_cast<int>(i + 1), sizeof(sector));
+            ASSERT_EQ(aaruf_write_sector(ctx, i, false, sector, SectorStatusDumped, sizeof(sector)), AARUF_STATUS_OK);
+        }
+
+        for(size_t t = 0; t < kTags; t++)
+        {
+            std::vector<uint8_t> tag(kSizes[t]);
+            FillTag(tag, kTypes[t]);
+            // Half of each tag repeats, so compression makes their sizes on disk differ too
+            for(size_t b = tag.size() / 2; b < tag.size(); b++) tag[b] = static_cast<uint8_t>(kTypes[t]);
+            ASSERT_EQ(aaruf_write_media_tag(ctx, tag.data(), kTypes[t], kSizes[t]), AARUF_STATUS_OK);
+        }
+
+        ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+        std::vector<uint64_t> offsets;
+        for(const uint64_t offset : IndexedBlockOffsets(kFilename, DataBlock, -1))
+        {
+            // Only the media tags: not user data, not parity
+            FILE *file = fopen(kFilename, "rb");
+            ASSERT_NE(file, nullptr);
+            BlockHeader header{};
+            ASSERT_EQ(fseek(file, static_cast<long>(offset), SEEK_SET), 0);
+            ASSERT_EQ(fread(&header, sizeof(header), 1, file), 1U);
+            fclose(file);
+            if(header.type != kDataTypeUserData && (header.type < 104 || header.type > 108)) offsets.push_back(offset);
+        }
+        ASSERT_EQ(offsets.size(), kTags);
+
+        for(size_t damaged = 0; damaged < offsets.size() * 2; damaged++)
+        {
+            SCOPED_TRACE(damaged);
+            ASSERT_TRUE(copy_file(kFilename, kDamaged));
+
+            // First the data of each tag, then the header of each tag
+            if(damaged < offsets.size())
+                FlipBytes(kDamaged, offsets[damaged] + sizeof(BlockHeader) + 8, 4);
+            else
+                FlipBytes(kDamaged, offsets[damaged - offsets.size()], sizeof(BlockHeader));
+
+            ctx = aaruf_open(kDamaged, false, nullptr);
+            ASSERT_NE(ctx, nullptr);
+
+            for(size_t t = 0; t < kTags; t++)
+            {
+                std::vector<uint8_t> expected(kSizes[t]);
+                FillTag(expected, kTypes[t]);
+                for(size_t b = expected.size() / 2; b < expected.size(); b++)
+                    expected[b] = static_cast<uint8_t>(kTypes[t]);
+
+                std::vector<uint8_t> actual(kSizes[t]);
+                uint32_t             length = kSizes[t];
+                ASSERT_EQ(aaruf_read_media_tag(ctx, actual.data(), kTypes[t], &length), AARUF_STATUS_OK)
+                    << "media tag " << kTypes[t] << " was not recovered";
+                ASSERT_EQ(length, kSizes[t]);
+                EXPECT_EQ(actual, expected) << "media tag " << kTypes[t];
+            }
+
+            EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+        }
+    }
+
+    remove(kFilename);
+    remove(kDamaged);
+}
+
+/**
+ * @test A data block with a damaged header is recovered also when the caller asks for the size of the sector first,
+ * with no buffer, as aaruf_read_sector_long() does.
+ */
+TEST_F(ErasureCodingTest, RecoverCorruptedBlockHeaderAskingForSize)
+{
+    uint64_t golden_crc = 0;
+    ASSERT_TRUE(create_ec_image("data/mf2hd.aif", "ec_test_output.aif", 4, 2, &golden_crc));
+    ASSERT_TRUE(copy_file("ec_test_output.aif", "ec_test_corrupt.aif"));
+
+    const long block = find_data_block_offset("ec_test_corrupt.aif", 0);
+    ASSERT_GT(block, 0);
+    corrupt_file("ec_test_corrupt.aif", block, sizeof(BlockHeader));
+
+    void *ctx = aaruf_open("ec_test_corrupt.aif", false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+
+    uint32_t length = 0;
+    uint8_t  status = 0;
+    ASSERT_EQ(aaruf_read_sector(ctx, 0, false, nullptr, &length, &status), AARUF_ERROR_BUFFER_TOO_SMALL);
+    ASSERT_EQ(length, 512U);
+
+    uint8_t small[16];
+    length = sizeof(small);
+    ASSERT_EQ(aaruf_read_sector(ctx, 0, false, small, &length, &status), AARUF_ERROR_BUFFER_TOO_SMALL);
+    ASSERT_EQ(length, 512U);
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    bool           success  = false;
+    const uint64_t read_crc = compute_image_crc("ec_test_corrupt.aif", &success);
+    ASSERT_TRUE(success);
+    EXPECT_EQ(read_crc, golden_crc);
+}
+
 /**
  * @test The whole header is damaged, not only its first bytes: every field must come from the backup header.
  */
@@ -514,4 +687,81 @@ TEST_F(ErasureCodingTest, BackupHeaderRecoveryOfWholeHeader)
     const uint64_t read_crc = compute_image_crc("ec_test_corrupt.aif", &success);
     ASSERT_TRUE(success) << "The image could not be opened and read with its whole header damaged";
     EXPECT_EQ(read_crc, golden_crc);
+}
+
+/**
+ * @test Secondary DDT tables of different sizes on disk share an erasure coding group: damaging any one of them must
+ * leave every sector readable.
+ */
+TEST_F(ErasureCodingTest, RecoverCorruptedSecondaryDdtAmongDifferentSizes)
+{
+    const char        *kFilename = "ec_ddt_output.aif";
+    const char        *kDamaged  = "ec_ddt_damaged.aif";
+    constexpr uint64_t kSectors  = 2048;
+
+    auto fill = [](uint8_t *sector, const uint64_t address)
+    {
+        uint32_t state = static_cast<uint32_t>(address) * 2654435761U + 3;
+        for(size_t i = 0; i < 512; i++)
+        {
+            state     = state * 1103515245U + 12345U;
+            sector[i] = static_cast<uint8_t>(state >> 16);
+        }
+    };
+
+    // Sectors left unwritten make the tables compress to different sizes
+    auto written = [](const uint64_t address) { return address % 256 <= address / 256 * 30 + 20; };
+
+    void *ctx = aaruf_create(kFilename, 1, 512, kSectors, 0, 0, "deduplicate=false;compress=true;table_shift=8",
+                             (const uint8_t *)"gtest_ec", 8, 0, 1, false);
+    ASSERT_NE(ctx, nullptr);
+    ASSERT_EQ(aaruf_set_erasure_coding(ctx, 1 /* RS-Vandermonde */, 4, 1), AARUF_STATUS_OK);
+
+    uint8_t sector[512];
+    for(uint64_t i = 0; i < kSectors; i++)
+    {
+        if(!written(i)) continue;
+        fill(sector, i);
+        ASSERT_EQ(aaruf_write_sector(ctx, i, false, sector, SectorStatusDumped, sizeof(sector)), AARUF_STATUS_OK);
+    }
+
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    const std::vector<uint64_t> offsets = IndexedBlockOffsets(kFilename, DeDuplicationTableSecondary, -1);
+    ASSERT_GE(offsets.size(), 4U);
+
+    for(size_t damaged = 0; damaged < offsets.size(); damaged++)
+    {
+        SCOPED_TRACE(damaged);
+        ASSERT_TRUE(copy_file(kFilename, kDamaged));
+        FlipBytes(kDamaged, offsets[damaged] + sizeof(DdtHeader2) + 6, 4);
+
+        ctx = aaruf_open(kDamaged, false, nullptr);
+        ASSERT_NE(ctx, nullptr);
+
+        for(uint64_t i = 0; i < kSectors; i++)
+        {
+            uint8_t  actual[512];
+            uint32_t length = sizeof(actual);
+            uint8_t  status = 0xFF;
+            const int32_t res = aaruf_read_sector(ctx, i, false, actual, &length, &status);
+
+            if(!written(i))
+            {
+                ASSERT_EQ(res, AARUF_STATUS_SECTOR_NOT_DUMPED) << "sector " << i;
+                ASSERT_EQ(status, SectorStatusNotDumped) << "sector " << i;
+                continue;
+            }
+
+            fill(sector, i);
+            ASSERT_EQ(res, AARUF_STATUS_OK) << "sector " << i;
+            ASSERT_EQ(status, SectorStatusDumped) << "sector " << i;
+            ASSERT_EQ(memcmp(actual, sector, sizeof(sector)), 0) << "sector " << i;
+        }
+
+        EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    }
+
+    remove(kFilename);
+    remove(kDamaged);
 }

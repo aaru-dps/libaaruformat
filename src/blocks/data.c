@@ -29,6 +29,104 @@
 #include "uthash.h"
 
 /**
+ * @brief Rebuilds a damaged data block from its erasure coding group and decodes it.
+ *
+ * The recovered bytes are the block as it was written: its header, the LZMA properties if any, and the payload.
+ * Nothing is taken from the copy on disk, as its header can be the damaged part.
+ *
+ * @param ctx Image context.
+ * @param entry Index entry of the damaged block.
+ * @param block_header Receives the recovered block header on success.
+ *
+ * @return The decoded contents of the block, to be freed by the caller, or NULL if the block could not be recovered
+ *         (or is empty).
+ */
+static uint8_t *recover_data_block(aaruformat_context *ctx, const IndexEntry *entry, BlockHeader *block_header)
+{
+    uint8_t *recovered = NULL;
+    uint32_t rec_size  = 0;
+
+    if(ec_recover_meta_block(ctx, entry->offset, &recovered, &rec_size) != AARUF_STATUS_OK || recovered == NULL)
+        return NULL;
+
+    BlockHeader rec_hdr;
+    uint8_t    *data = NULL;
+
+    if(rec_size < sizeof(BlockHeader))
+    {
+        free(recovered);
+        return NULL;
+    }
+
+    memcpy(&rec_hdr, recovered, sizeof(BlockHeader));
+
+    const bool is_lzma = rec_hdr.compression == kCompressionLzma || rec_hdr.compression == kCompressionLzmaCst;
+    const bool is_zstd = rec_hdr.compression == kCompressionZstd || rec_hdr.compression == kCompressionZstdCst;
+    const bool is_cst  = rec_hdr.compression == kCompressionLzmaCst || rec_hdr.compression == kCompressionZstdCst;
+
+    if(rec_hdr.identifier != entry->blockType || rec_hdr.type != entry->dataType || rec_hdr.length == 0 ||
+       rec_hdr.cmpLength > rec_size - sizeof(BlockHeader) || (is_lzma && rec_hdr.cmpLength <= LZMA_PROPERTIES_LENGTH) ||
+       (is_cst && rec_hdr.type != kDataTypeCdSubchannel) ||
+       (rec_hdr.compression == kCompressionNone && rec_hdr.cmpLength < rec_hdr.length))
+    {
+        free(recovered);
+        return NULL;
+    }
+
+    const uint8_t *payload      = recovered + sizeof(BlockHeader);
+    size_t         payload_size = rec_hdr.cmpLength;
+    bool           decoded      = false;
+
+    data = (uint8_t *)malloc(rec_hdr.length);
+
+    if(data != NULL)
+    {
+        if(rec_hdr.compression == kCompressionNone)
+        {
+            memcpy(data, payload, rec_hdr.length);
+            decoded = true;
+        }
+        else if(is_lzma)
+        {
+            size_t out_size = rec_hdr.length;
+            size_t src_size = payload_size - LZMA_PROPERTIES_LENGTH;
+
+            decoded = aaruf_lzma_decode_buffer(data, &out_size, payload + LZMA_PROPERTIES_LENGTH, &src_size, payload,
+                                               LZMA_PROPERTIES_LENGTH) == 0 &&
+                      out_size == rec_hdr.length;
+        }
+        else if(is_zstd)
+            decoded = aaruf_zstd_decode_buffer(data, rec_hdr.length, payload, payload_size) == rec_hdr.length;
+    }
+
+    // Subchannel is stored transformed
+    if(decoded && is_cst)
+    {
+        uint8_t *cst_data = (uint8_t *)malloc(rec_hdr.length);
+
+        if(cst_data != NULL) aaruf_cst_untransform(data, cst_data, rec_hdr.length);
+
+        free(data);
+        data    = cst_data;
+        decoded = data != NULL;
+    }
+
+    if(decoded && aaruf_crc64_data(data, rec_hdr.length) != rec_hdr.crc64) decoded = false;
+
+    free(recovered);
+
+    if(!decoded)
+    {
+        free(data);
+        return NULL;
+    }
+
+    TRACE("EC recovery succeeded for block at offset %" PRIu64, entry->offset);
+    memcpy(block_header, &rec_hdr, sizeof(BlockHeader));
+    return data;
+}
+
+/**
  * @brief Processes a data block from the image stream.
  *
  * Reads a data block from the image, decompresses if needed, and updates the context with its contents.
@@ -142,6 +240,10 @@ int32_t process_data_block(aaruformat_context *ctx, IndexEntry *entry)
     {
         TRACE("Incorrect identifier for data block at position %" PRIu64, entry->offset);
 
+        // The block is damaged: rebuild it from its erasure coding group
+        data = recover_data_block(ctx, entry, &block_header);
+        if(data != NULL) goto block_recovered;
+
         TRACE("Exiting process_data_block() = AARUF_STATUS_OK");
         return AARUF_STATUS_OK;
     }
@@ -150,6 +252,10 @@ int32_t process_data_block(aaruformat_context *ctx, IndexEntry *entry)
     {
         TRACE("Expected block with data type %4.4s at position %" PRIu64 " but found data type %4.4s",
               (char *)&entry->blockType, entry->offset, (char *)&block_header.type);
+
+        // The block is damaged: rebuild it from its erasure coding group
+        data = recover_data_block(ctx, entry, &block_header);
+        if(data != NULL) goto block_recovered;
 
         TRACE("Exiting process_data_block() = AARUF_STATUS_OK");
         return AARUF_STATUS_OK;
@@ -173,6 +279,11 @@ int32_t process_data_block(aaruformat_context *ctx, IndexEntry *entry)
         {
             TRACE("Compressed block length %" PRIu32 " too small for LZMA properties, continuing...",
                   block_header.cmpLength);
+
+            // The block is damaged: rebuild it from its erasure coding group
+            data = recover_data_block(ctx, entry, &block_header);
+            if(data != NULL) goto block_recovered;
+
             TRACE("Exiting process_data_block() = AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK");
             return AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK;
         }
@@ -240,6 +351,10 @@ int32_t process_data_block(aaruformat_context *ctx, IndexEntry *entry)
                 free(cmp_data);
                 free(data);
 
+                // The block is damaged: rebuild it from its erasure coding group
+                data = recover_data_block(ctx, entry, &block_header);
+                if(data != NULL) goto block_recovered;
+
                 TRACE("Exiting process_data_block() = AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK");
                 return AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK;
             }
@@ -250,6 +365,10 @@ int32_t process_data_block(aaruformat_context *ctx, IndexEntry *entry)
                       block_header.length, read_bytes);
                 free(cmp_data);
                 free(data);
+
+                // The block is damaged: rebuild it from its erasure coding group
+                data = recover_data_block(ctx, entry, &block_header);
+                if(data != NULL) goto block_recovered;
 
                 TRACE("Exiting process_data_block() = AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK");
                 return AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK;
@@ -340,6 +459,11 @@ int32_t process_data_block(aaruformat_context *ctx, IndexEntry *entry)
                       block_header.length, decoded);
                 free(cmp_data);
                 free(data);
+
+                // The block is damaged: rebuild it from its erasure coding group
+                data = recover_data_block(ctx, entry, &block_header);
+                if(data != NULL) goto block_recovered;
+
                 TRACE("Exiting process_data_block() = AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK");
                 return AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK;
             }
@@ -413,53 +537,7 @@ int32_t process_data_block(aaruformat_context *ctx, IndexEntry *entry)
             data = NULL;
 
             /* Attempt erasure coding recovery */
-            uint8_t *recovered = NULL;
-            uint32_t rec_size  = 0;
-            if(ec_recover_meta_block(ctx, entry->offset, &recovered, &rec_size) == AARUF_STATUS_OK && recovered)
-            {
-                TRACE("EC recovery succeeded for block at offset %" PRIu64, entry->offset);
-                /* Re-parse: recovered contains raw on-disk bytes (BlockHeader + payload) */
-                if(rec_size > sizeof(BlockHeader))
-                {
-                    BlockHeader rec_hdr;
-                    memcpy(&rec_hdr, recovered, sizeof(BlockHeader));
-                    uint32_t payload_offset = sizeof(BlockHeader);
-
-                    if(rec_hdr.compression == kCompressionLzma && rec_hdr.cmpLength > LZMA_PROPERTIES_LENGTH)
-                        payload_offset += LZMA_PROPERTIES_LENGTH;
-
-                    uint8_t *rec_payload = recovered + payload_offset;
-                    uint32_t rec_payload_size = rec_size - payload_offset;
-
-                    /* Decompress if needed */
-                    if(rec_hdr.compression == kCompressionNone)
-                    {
-                        data = (uint8_t *)malloc(rec_hdr.length);
-                        if(data) memcpy(data, rec_payload, rec_hdr.length);
-                    }
-                    else if(rec_hdr.compression == kCompressionLzma)
-                    {
-                        data = (uint8_t *)malloc(rec_hdr.length);
-                        if(data)
-                        {
-                            size_t out_sz = rec_hdr.length;
-                            size_t src_sz = rec_payload_size;
-                            aaruf_lzma_decode_buffer(data, &out_sz, rec_payload, &src_sz,
-                                                     recovered + sizeof(BlockHeader), LZMA_PROPERTIES_LENGTH);
-                        }
-                    }
-                    else if(rec_hdr.compression == kCompressionZstd)
-                    {
-                        data = (uint8_t *)malloc(rec_hdr.length);
-                        if(data)
-                            aaruf_zstd_decode_buffer(data, rec_hdr.length, rec_payload, rec_payload_size);
-                    }
-
-                    /* Update block_header with recovered values */
-                    if(data) memcpy(&block_header, &rec_hdr, sizeof(BlockHeader));
-                }
-                free(recovered);
-            }
+            data = recover_data_block(ctx, entry, &block_header);
 
             if(!data)
             {
@@ -469,6 +547,7 @@ int32_t process_data_block(aaruformat_context *ctx, IndexEntry *entry)
         }
     }
 
+block_recovered:
     // Check if it's not a media tag, but a sector tag, and fill the appropriate table then.
     // A block for a table already loaded (e.g. older images storing a DVD's EDC twice) replaces the earlier copy.
     switch(entry->dataType)

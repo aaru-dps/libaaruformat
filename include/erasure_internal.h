@@ -50,14 +50,9 @@ void ec_load_ecmb(aaruformat_context *ctx);
  *
  * @param ctx Context with ec_recovery_available == true.
  * @param block_offset File offset of the corrupted block.
- * @param offset Sector offset within the block.
- * @param data Output buffer for the recovered sector.
- * @param length Output: bytes written to data.
- * @param sector_status Sector status from DDT.
- * @return AARUF_STATUS_OK on success, negative error code on failure.
+ * @return AARUF_STATUS_OK when the block and its header are in the block caches, negative error code on failure.
  */
-int32_t ec_recover_data_block(aaruformat_context *ctx, uint64_t block_offset, uint64_t offset,
-                              uint8_t *data, uint32_t *length, uint8_t sector_status);
+int32_t ec_recover_data_block(aaruformat_context *ctx, uint64_t block_offset);
 
 /**
  * @brief Attempt to recover a raw block at a given file offset using a specified stripe group.

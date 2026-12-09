@@ -367,6 +367,7 @@ AARU_EXPORT int32_t AARU_CALL aaruf_read_sector(void *context, const uint64_t se
     uint8_t             lzma_properties[LZMA_PROPERTIES_LENGTH];
     size_t              lzma_size = 0;
     uint8_t            *cmp_data  = NULL;
+    bool                ec_recovered = false;
     int                 error_no  = 0;
     *sector_status                = SectorStatusNotDumped;
 
@@ -590,6 +591,9 @@ AARU_EXPORT int32_t AARU_CALL aaruf_read_sector(void *context, const uint64_t se
             return AARUF_STATUS_OK;
         }
     }
+
+    // A block rebuilt by erasure coding is read from here again, now from the block caches
+ec_read_recovered:;
 
     // A sector in the data block still being filled is not on disk yet: it is read from the block being written
     const bool in_open_block =
@@ -1249,16 +1253,19 @@ AARU_EXPORT int32_t AARU_CALL aaruf_read_sector(void *context, const uint64_t se
     /* Erasure coding recovery: attempt to reconstruct a block that failed
      * decompression due to on-disk corruption. ec_recover_data_block()
      * reads the stripe, RS-decodes the erased shard, decompresses it,
-     * and extracts the requested sector. */
+     * and places the block and its header in the block caches. The sector
+     * is then read again as from any other block, so the size of the
+     * buffer is checked and encrypted sectors are encrypted again. */
 ec_try_recovery:
-    if(ctx->ec_recovery_available && !ctx->ec_recovery_in_progress)
+    if(ctx->ec_recovery_available && !ctx->ec_recovery_in_progress && !ec_recovered)
     {
         TRACE("Attempting erasure coding recovery for block at offset %" PRIu64, block_offset);
-        int32_t rc = ec_recover_data_block(ctx, block_offset, offset, data, length, *sector_status);
+        int32_t rc = ec_recover_data_block(ctx, block_offset);
         if(rc == AARUF_STATUS_OK)
         {
             TRACE("Erasure coding recovery succeeded");
-            return AARUF_STATUS_OK;
+            ec_recovered = true;
+            goto ec_read_recovered;
         }
         TRACE("Erasure coding recovery failed: %d", rc);
     }
