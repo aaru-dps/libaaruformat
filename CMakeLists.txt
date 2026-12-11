@@ -53,10 +53,10 @@ elseif(DEFINED CMAKE_TOOLCHAIN_FILE AND CMAKE_TOOLCHAIN_FILE MATCHES "vcpkg")
   message(STATUS "vcpkg toolchain already set: ${CMAKE_TOOLCHAIN_FILE}")
 endif()
 
-project(libaaruformat VERSION 1.0.0 LANGUAGES C)
+project(libaaruformat VERSION 1.1.0 LANGUAGES C)
 
 # Full version, with the pre-release part, for the pkg-config file
-set(AARU_VERSION_STRING "1.0.0-beta.3.2")
+set(AARU_VERSION_STRING "1.1.0-alpha.1")
 
 # Option to enable TRACE/FATAL debug logging (disabled by default)
 option(AARU_ENABLE_LOGGING "Enable TRACE/FATAL debug logging" OFF)
@@ -460,7 +460,7 @@ find_package(Doxygen)
 if(DOXYGEN_FOUND)
   # Set Doxygen configuration variables
   set(DOXYGEN_OUTPUT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/docs")
-  set(PROJECT_VERSION "1.0")
+  set(PROJECT_VERSION "1.1")
 
   # Configure the Doxyfile
   configure_file(${CMAKE_CURRENT_SOURCE_DIR}/Doxyfile.in

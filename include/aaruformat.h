@@ -20,7 +20,7 @@
 #define LIBAARUFORMAT_AARUFORMAT_H
 
 #define LIBAARUFORMAT_MAJOR_VERSION 1
-#define LIBAARUFORMAT_MINOR_VERSION 0
+#define LIBAARUFORMAT_MINOR_VERSION 1
 
 #include "aaruformat/consts.h"
 #include "aaruformat/context.h"
