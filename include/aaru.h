@@ -37,6 +37,7 @@
  *   - \ref SectorTagType : bit-addressable per-sector auxiliary data kinds (prefix/suffix/ECC/subchannel, etc.).
  *   - \ref MediaTagType : higher-level per-media metadata structures (TOCs, format information, IDs,
  *     inquiry pages, etc.).
+ *   - \ref FloppyEncoding and the other floppy track layout enumerations (\ref FloppyLayout group).
  *
  *  Value range conventions (MediaType): groups of contiguous numeric IDs are reserved for technology families;
  *  comments in the enum mark the ranges. This stable numeric mapping forms part of the external on-disk and
@@ -1098,6 +1099,98 @@ typedef enum
 } MediaTagType;
 
 /** @} */ /* end of MediaTags group */
+
+/** \addtogroup FloppyLayout Floppy track layout
+ *  \brief Enumerations of the floppy track layout (the TKLY block and the aaruf_*_floppy_* functions).
+ *
+ *  They are shared with the bitstream block and mirrored by Aaru.CommonTypes. Their values are stored verbatim in
+ *  images and MUST NOT be changed: only append new ones. Structure fields that hold them are fixed-width integers,
+ *  not these enumeration types, whose size the compiler chooses.
+ *  @{ */
+
+/** \enum FloppyEncoding
+ *  \brief How the bits of a floppy track are encoded. Stored as uint16_t.
+ */
+typedef enum
+{
+    kFloppyEncodingUnknown      = 0,   ///< Not identified, or a track generated from sector writes alone
+    kFloppyEncodingFm           = 1,   ///< FM: IBM 3740 and every other FM format, hard-sectored ones included
+    kFloppyEncodingMfm          = 2,   ///< MFM with A1 sync marks: IBM System 34, PC, Atari ST, MSX, PC-98, CP/M…
+    kFloppyEncodingAmigaMfm     = 3,   ///< MFM cells with the Amiga odd/even sector layout and 0x4489 sync
+    kFloppyEncodingM2fmIntel    = 4,   ///< Intel MDS/ISIS M²FM
+    kFloppyEncodingM2fmDec      = 5,   ///< DEC RX02: FM headers, M²FM data
+    kFloppyEncodingAppleGcr53   = 6,   ///< Apple II DOS 3.1/3.2 5-and-3 GCR, 13 sectors
+    kFloppyEncodingAppleGcr62   = 7,   ///< Apple II DOS 3.3/ProDOS 6-and-2 GCR, 16 sectors
+    kFloppyEncodingSonyGcr      = 8,   ///< Apple Sony GCR: Lisa and Macintosh 400K/800K, variable speed zones
+    kFloppyEncodingCommodoreGcr = 9,   ///< Commodore GCR: 1541, 1571, 8050
+    kFloppyEncodingVictorGcr    = 10,  ///< Victor 9000 / Sirius 1 GCR
+    kFloppyEncodingBrotherGcr   = 11,  ///< Brother word processor GCR
+    kFloppyEncodingEmuFm        = 12,  ///< E-mu Emulator I/II and SP1200 FM
+    kFloppyEncodingArburgSys    = 13,  ///< Arburg system tracks
+    kFloppyEncodingArburgData   = 14,  ///< Arburg data tracks
+    kFloppyEncodingMixed        = 15   ///< More than one encoding in the track: each sector says which it uses
+} FloppyEncoding;
+
+/** \enum FloppyTrackFlags
+ *  \brief Flags of a floppy track. Stored as uint16_t.
+ */
+typedef enum
+{
+    kFloppyTrackComplete     = 0x0001,  ///< Every sector of the track is listed: an absent one is missing, not undumped
+    kFloppyTrackUnformatted  = 0x0002,  ///< The track has no sectors at all
+    kFloppyTrackMapped       = 0x0004,  ///< Every sector has its canonical address: none is a twin or in loose overflow
+    kFloppyTrackLongTrack    = 0x0008,  ///< The track is longer than the nominal one (protection)
+    kFloppyTrackLogicalOrder = 0x0010,  ///< Sectors are sorted by ID because their physical order is unknown
+    kFloppyTrackHardSectored = 0x0020   ///< Sectors are located by sector holes, not by address marks
+} FloppyTrackFlags;
+
+/** \enum FloppySectorFlags
+ *  \brief Flags of a physical floppy sector. Stored as uint16_t.
+ */
+typedef enum
+{
+    kFloppySectorDeletedMark    = 0x0001,  ///< Deleted data address mark
+    kFloppySectorIdCrcError     = 0x0002,  ///< The CRC of the ID field is wrong
+    kFloppySectorDataCrcError   = 0x0004,  ///< The CRC of the data field is wrong
+    kFloppySectorNoDataField    = 0x0008,  ///< An ID field with no data field after it
+    kFloppySectorNoIdField      = 0x0010,  ///< A data field with no ID field before it
+    kFloppySectorWeak           = 0x0020,  ///< The contents change between reads
+    kFloppySectorIdMismatch     = 0x0040,  ///< The cylinder or head of the ID differ from the physical track
+    kFloppySectorNoSizeCode     = 0x0080,  ///< The encoding's ID has no size code: the one stored is derived
+    kFloppySectorDataWrapsIndex = 0x0100   ///< The data field runs through the index
+} FloppySectorFlags;
+
+/** \enum FloppyMappingRegion
+ *  \brief Region whose addresses a floppy mapping produces. Stored as uint8_t.
+ */
+typedef enum
+{
+    kFloppyMappingRegionUser     = 0,  ///< User sectors, the LBAs aaruf_read_sector() reaches
+    kFloppyMappingRegionOverflow = 1   ///< The overflow area after the user sectors
+} FloppyMappingRegion;
+
+/** \enum FloppyTrackOrder
+ *  \brief Order in which a floppy mapping numbers its tracks. Stored as uint8_t.
+ */
+typedef enum
+{
+    kFloppyTrackOrderInterleaved     = 0,  ///< Cylinder by cylinder, every head of a cylinder before the next one
+    kFloppyTrackOrderSidesSequential = 1,  ///< Every cylinder of a head before the next head
+    kFloppyTrackOrderSidesSerpentine = 2   ///< As SidesSequential, but odd heads run from the last cylinder down
+} FloppyTrackOrder;
+
+/** \enum FloppyAddressKind
+ *  \brief Kind of address a physical floppy sector has. Stored as uint8_t.
+ */
+typedef enum
+{
+    kFloppyAddressNone     = 0,  ///< No address: the sector has no data field
+    kFloppyAddressUser     = 1,  ///< A user sector
+    kFloppyAddressOverflow = 2,  ///< A sector in the overflow area
+    kFloppyAddressNegative = 3   ///< A negative sector
+} FloppyAddressKind;
+
+/** @} */ /* end of FloppyLayout group */
 
 // NOLINTEND(readability-identifier-naming)
 
