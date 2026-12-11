@@ -75,6 +75,8 @@
 #define AARUF_ERROR_MISSING_ENCRYPTION_KEY    (-36)  ///< Required encryption key not present in media tags.
 #define AARUF_ERROR_USER_DATA_NOT_PRESENT     (-37)  ///< Image has no user-data DDT (e.g. flux-only image); sector data is unavailable.
 #define AARUF_ERROR_TWIN_INDEX_OUT_OF_RANGE   (-38)  ///< Requested twin instance does not exist (or would leave a gap).
+#define AARUF_ERROR_SECTOR_NOT_FOUND          (-39)  ///< The sector does not exist on a floppy track whose sectors are all listed.
+#define AARUF_ERROR_INVALID_FLOPPY_MAPPING    (-40)  ///< Floppy address mappings are invalid or can no longer be changed.
 /** @} */
 
 /** \name Non-fatal sector status codes (non-negative)
@@ -176,6 +178,10 @@ static inline const char *aaruformat_error_string(int code)
             return "User data not present (flux-only image)";
         case AARUF_ERROR_TWIN_INDEX_OUT_OF_RANGE:
             return "Twin sector index out of range";
+        case AARUF_ERROR_SECTOR_NOT_FOUND:
+            return "Sector not found in the track";
+        case AARUF_ERROR_INVALID_FLOPPY_MAPPING:
+            return "Invalid floppy address mappings";
 
         /* Status */
         case AARUF_STATUS_OK:
