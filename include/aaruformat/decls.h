@@ -150,6 +150,13 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector_twin_tag(void *context, uint64_
 AARU_EXPORT int32_t AARU_CALL aaruf_clear_sector_twins(void *context, uint64_t sector_address, bool negative);
 AARU_EXPORT int32_t AARU_CALL aaruf_get_twin_sectors(const void *context, TwinSectorInfo *buffer, size_t *length);
 
+// Floppy track layout. List lengths (size_t *) count elements, sector buffer lengths (uint32_t *) and track buffer
+// lengths (size_t *) count bytes.
+AARU_EXPORT int32_t AARU_CALL aaruf_set_floppy_mappings(void *context, const TrackLayoutMapping *mappings,
+                                                        size_t count);
+AARU_EXPORT int32_t AARU_CALL aaruf_get_floppy_mappings(const void *context, TrackLayoutMapping *mappings,
+                                                        size_t *count);
+
 AARU_EXPORT int32_t AARU_CALL aaruf_verify_image(void *context);
 
 AARU_EXPORT int32_t AARU_CALL aaruf_cst_transform(const uint8_t *interleaved, uint8_t *sequential, size_t length);

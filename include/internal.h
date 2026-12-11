@@ -128,6 +128,10 @@ TrackLayoutTrackEntry *track_layout_find(const aaruformat_context *ctx, uint32_t
                                          uint8_t subtrack);
 TrackLayoutTrackEntry *track_layout_get(aaruformat_context *ctx, uint32_t head, uint16_t track, uint8_t subtrack);
 bool                  track_layout_reserve(TrackLayoutTrackEntry *entry, uint32_t count);
+bool track_layout_mapping_address(const TrackLayoutMapping *mapping, uint32_t head, uint16_t track, uint16_t id_sector,
+                                  uint64_t *address);
+bool track_layout_mapping_location(const TrackLayoutMapping *mapping, uint64_t address, uint32_t *head,
+                                   uint16_t *track, uint16_t *id_sector);
 
 /** Widest floppy tag record: a 16-bit length and a tag of up to 65535 bytes. */
 #define FLOPPY_TAG_MAX_RECORD (UINT16_MAX + 2U)
