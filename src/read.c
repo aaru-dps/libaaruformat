@@ -475,10 +475,10 @@ AARU_EXPORT int32_t AARU_CALL aaruf_read_sector(void *context, const uint64_t se
             *sector_status = SectorStatusNotDumped;
     }
 
-    // Partially written image... as we can't know the real sector size just assume it's common :/
+    // Not dumped: a floppy mapping gives its size, otherwise assume the image's common one
     if(*sector_status == SectorStatusNotDumped)
     {
-        *length = ctx->image_info.SectorSize;
+        *length = track_layout_nominal_size(ctx, sector_address, negative);
 
         TRACE("Exiting aaruf_read_sector() = AARUF_STATUS_SECTOR_NOT_DUMPED");
         return AARUF_STATUS_SECTOR_NOT_DUMPED;

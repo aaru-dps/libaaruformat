@@ -301,6 +301,30 @@ const uint16_t *track_layout_mapping_skew(const aaruformat_context *ctx, const T
     return ctx->floppy_skew_tables[mapping->skewTable - 1];
 }
 
+/**
+ * Size of a sector at an address, for one that was not dumped: the sector size of the floppy mapping that covers it,
+ * or the image's sector size when none does.
+ */
+uint32_t track_layout_nominal_size(const aaruformat_context *ctx, const uint64_t sector_address, const bool negative)
+{
+    if(negative) return ctx->image_info.SectorSize;
+
+    const bool     overflow = sector_address >= ctx->image_info.Sectors;
+    const uint64_t relative = overflow ? sector_address - ctx->image_info.Sectors : sector_address;
+
+    for(uint8_t i = 0; i < ctx->floppy_mapping_count; i++)
+    {
+        const TrackLayoutMapping *mapping = &ctx->floppy_mappings[i];
+
+        if((mapping->region == kFloppyMappingRegionOverflow) != overflow) continue;
+
+        if(relative >= mapping->firstLba && relative - mapping->firstLba < tl_mapping_sectors(mapping))
+            return mapping->sectorSize;
+    }
+
+    return ctx->image_info.SectorSize;
+}
+
 /** Positions of a skew table: its entries that are not AARUF_FLOPPY_SKEW_NO_SECTOR. */
 static uint32_t tl_skew_positions(const uint16_t *table, const uint16_t entries)
 {

@@ -1148,3 +1148,30 @@ TEST_F(TrackLayoutFixture, SkewTableWithHoles)
     EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
     remove(kFilename);
 }
+
+/// A sector not dumped has the size of the mapping that covers it, not the image's largest one.
+TEST_F(TrackLayoutFixture, NotDumpedSectorsHaveTheirMappingsSize)
+{
+    const char *kFilename = "test_track_layout_nominal.aif";
+    void       *ctx       = aaruf_create(kFilename, DOS_525_DS_DD_9, 1024, 720, 0, 0, kOptions,
+                                         reinterpret_cast<const uint8_t *>("gtest"), 5, 0, 0, false);
+    ASSERT_NE(ctx, nullptr);
+    ASSERT_EQ(aaruf_set_floppy_mappings(ctx, kDos360, 2), AARUF_STATUS_OK);
+    WriteProtectedTrack(ctx);
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+
+    uint32_t length = 0;
+    uint8_t  status = 0;
+    EXPECT_EQ(aaruf_read_sector(ctx, 98, false, nullptr, &length, &status), AARUF_STATUS_SECTOR_NOT_DUMPED);
+    EXPECT_EQ(length, 512u) << "sector 9 of track 5, an ID with no data field, in the user mapping";
+
+    length = 0;
+    EXPECT_EQ(aaruf_read_sector(ctx, 720 + 5, false, nullptr, &length, &status), AARUF_STATUS_SECTOR_NOT_DUMPED);
+    EXPECT_EQ(length, 512u) << "a sector of the overflow mapping";
+
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}
