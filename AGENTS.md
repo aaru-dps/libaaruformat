@@ -219,6 +219,9 @@ Tests are in the `tests/` directory using Google Test framework:
 - `mode2_nocrc.cpp`, `mode2_errored.cpp` - CD Mode 2 edge cases
 - `twin_sectors.cpp` - Twin sectors (block, CD, DVD, Apple, multi-level DDT, resume, EC recovery)
 - `floppy_tags.cpp` - Floppy sector tags of fixed and variable width, with twins and resume
+- `track_layout.cpp` - Floppy track layout: mappings, physical tracks, generated records, growth, TKLY block
+- `track_layout_teledisk.cpp` - Track layouts of real TeleDisk images (2M, XDF, 2MGUI, over-formatted DOS), read by
+  the test-only `teledisk_reader.h`
 - `flush_checkpoint.cpp` - Reading back sectors being written, `aaruf_flush()` checkpoints, compression changes while writing
 - `resume_changes.cpp` - Changes made to a resumed image are stored: long sectors, metadata, dropped checksums
 - `flux_only_image.cpp` - Images with flux captures only, flux captures added when resuming, images with neither sectors nor flux captures

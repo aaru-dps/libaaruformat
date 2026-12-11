@@ -60,6 +60,12 @@ set(TEST_DATA_FILES
     BLES-00905.ird
     ps3_param.sfo
     ps3_test.iso
+    md2hd_xdf.td0
+    mf2hd_xdf.td0
+    mf2hd_2m.td0
+    mf2hd_alt.td0
+    mf2hd_alt_dos.td0
+    mf2hd_2mgui.td0
 )
 
 # Create data directory in build tree
@@ -121,6 +127,7 @@ add_executable(tests_run
     twin_sectors.cpp
     floppy_tags.cpp
     track_layout.cpp
+    track_layout_teledisk.cpp
     multilevel_ddt.cpp
     flush_checkpoint.cpp
     sector_tags.cpp
