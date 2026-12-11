@@ -514,3 +514,655 @@ AARU_EXPORT int32_t AARU_CALL aaruf_get_floppy_mappings(const void *context, Tra
 
     return AARUF_STATUS_OK;
 }
+
+/* ------------------------------------------------------------------------------------------------------------------ */
+/* Writing physical tracks                                                                                            */
+/* ------------------------------------------------------------------------------------------------------------------ */
+
+/** Ordinary API address (user LBA, or user sectors + overflow index) of an internal DDT index. */
+static uint64_t tl_address_of_index(const aaruformat_context *ctx, const uint64_t ddt_index)
+{
+    return ddt_index - ctx->user_data_ddt_header.negative;
+}
+
+/** Internal DDT index of an ordinary API address. */
+static uint64_t tl_index_of_address(const aaruformat_context *ctx, const uint64_t address)
+{
+    return address + ctx->user_data_ddt_header.negative;
+}
+
+/**
+ * Canonical address a mapping gives a sector (rule 3 of the address assignment), in the ordinary API's terms.
+ * False if no mapping covers it.
+ */
+static bool tl_canonical_address(const aaruformat_context *ctx, const uint32_t head, const uint16_t track,
+                                 const uint8_t subtrack, const FloppySectorInfo *sector, uint64_t *address)
+{
+    if(subtrack != 0 || sector->flags & kFloppySectorNoIdField) return false;
+    if(sector->idCylinder != track || sector->idHead != head) return false;
+
+    for(uint8_t i = 0; i < ctx->floppy_mapping_count; i++)
+    {
+        const TrackLayoutMapping *mapping = &ctx->floppy_mappings[i];
+        uint64_t                  relative;
+
+        if(!track_layout_mapping_address(mapping, head, track, sector->idSector, &relative)) continue;
+
+        *address = mapping->region == kFloppyMappingRegionOverflow ? ctx->image_info.Sectors + relative : relative;
+        return true;
+    }
+
+    return false;
+}
+
+/** Appends a loose overflow address to the list a track owns. */
+static bool tl_own_loose(TrackLayoutTrackEntry *entry, const uint64_t address)
+{
+    if(entry->loose_count == entry->loose_capacity)
+    {
+        const uint32_t capacity = entry->loose_capacity == 0 ? 4 : entry->loose_capacity * 2;
+        uint64_t      *loose    = realloc(entry->loose, capacity * sizeof(uint64_t));
+
+        if(loose == NULL) return false;
+
+        entry->loose          = loose;
+        entry->loose_capacity = capacity;
+    }
+
+    entry->loose[entry->loose_count++] = address;
+    return true;
+}
+
+/**
+ * Releases what the sectors of a track hold in the DDT before the track is replaced or cleared: twins are cleared,
+ * and the addresses go back to not dumped with their floppy tags erased, so a sector the new layout no longer has does
+ * not keep reading its old data. The loose overflow addresses stay owned by the track, to be reused.
+ */
+static int32_t tl_release_track(aaruformat_context *ctx, TrackLayoutTrackEntry *entry)
+{
+    for(uint32_t i = 0; i < entry->info.sectorCount; i++)
+    {
+        const TrackLayoutSector *sector = &entry->sectors[i];
+
+        if(sector->ddtIndex == UINT64_MAX || sector->twinIndex != 0) continue;
+
+        const uint64_t address = tl_address_of_index(ctx, sector->ddtIndex);
+        int32_t        res     = aaruf_clear_sector_twins(ctx, address, false);
+
+        if(res != AARUF_STATUS_OK) return res;
+
+        uint64_t empty = 0;
+        if(!set_ddt_entry_v2(ctx, address, false, 0, 0, SectorStatusNotDumped, &empty))
+            return AARUF_ERROR_CANNOT_SET_DDT_ENTRY;
+
+        for(int kind = 0; kind < FLOPPY_TAG_KINDS; kind++)
+        {
+            uint8_t *slot = floppy_tag_slot(ctx, kind, address);
+            if(slot != NULL) memset(slot, 0, ctx->floppy_tag_width[kind]);
+        }
+    }
+
+    entry->info.sectorCount = 0;
+    ctx->dirty_floppy_tags  = true;
+
+    return AARUF_STATUS_OK;
+}
+
+/** Writes the data of one physical sector to its address and twin index. */
+static int32_t tl_write_sector_data(aaruformat_context *ctx, const uint64_t address, const uint32_t twin,
+                                    const bool long_sector, const uint8_t *data, const uint8_t status,
+                                    const uint32_t length)
+{
+    int32_t res;
+
+    if(long_sector)
+    {
+        res = twin == 0 ? aaruf_write_sector_long(ctx, address, false, data, status, length)
+                        : aaruf_write_sector_twin_long(ctx, address, false, twin, data, status, length);
+
+        // Media with no long form of their sectors take the long variants as the plain ones
+        if(res != AARUF_ERROR_INCORRECT_MEDIA_TYPE) return res;
+    }
+
+    return twin == 0 ? aaruf_write_sector(ctx, address, false, data, status, length)
+                     : aaruf_write_sector_twin(ctx, address, false, twin, data, status, length);
+}
+
+/** Checks the records of a track given to a write. */
+static bool tl_valid_sectors(const FloppySectorInfo *sectors, const size_t count, const size_t length)
+{
+    if(count > UINT16_MAX || (count > 0 && sectors == NULL)) return false;
+
+    for(size_t i = 0; i < count; i++)
+    {
+        const FloppySectorInfo *sector = &sectors[i];
+
+        if(sector->status > SectorStatusUnrecorded || sector->status == SectorStatusTwin) return false;
+
+        // A sector with no data field has no data; any other has data, unless it was not imaged
+        if(sector->flags & kFloppySectorNoDataField)
+        {
+            if(sector->length != 0) return false;
+        }
+        else if(sector->length == 0)
+        {
+            if(sector->status != SectorStatusNotDumped) return false;
+        }
+        else if((uint64_t)sector->offset + sector->length > length)
+            return false;
+    }
+
+    return true;
+}
+
+/**
+ * Replaces a whole track: assigns every sector its address, writes their data and keeps the records.
+ *
+ * Addresses, in physical order: a sector with no data field gets none; one with no ID field gets the next loose
+ * overflow address; one a mapping covers gets the mapping's address, or the next twin of it when an earlier sector
+ * of the track already has it; any other gets the next loose overflow address. Loose addresses the track owned are
+ * reused before new ones are taken, and the overflow area grows to hold them.
+ */
+static int32_t tl_write_track(aaruformat_context *ctx, const FloppyTrackInfo *info, const FloppySectorInfo *sectors,
+                              const size_t count, const uint8_t *data, const size_t length, const bool long_sectors)
+{
+    if(info == NULL || (length > 0 && data == NULL) || !tl_valid_sectors(sectors, count, length))
+        return AARUF_ERROR_INCORRECT_DATA_SIZE;
+
+    TrackLayoutTrackEntry *entry = track_layout_get(ctx, info->head, info->track, info->subtrack);
+
+    if(entry == NULL || !track_layout_reserve(entry, (uint32_t)count)) return AARUF_ERROR_NOT_ENOUGH_MEMORY;
+
+    int32_t res = AARUF_STATUS_OK;
+
+    if(!ctx->no_user_data_ddt) res = tl_release_track(ctx, entry);
+
+    if(res != AARUF_STATUS_OK) return res;
+
+    // First pass: canonical addresses, and how many loose ones are needed
+    uint64_t *addresses = calloc(count == 0 ? 1 : count, sizeof(uint64_t));
+    uint32_t *twins     = calloc(count == 0 ? 1 : count, sizeof(uint32_t));
+    bool     *loose     = calloc(count == 0 ? 1 : count, sizeof(bool));
+
+    if(addresses == NULL || twins == NULL || loose == NULL)
+    {
+        free(addresses);
+        free(twins);
+        free(loose);
+        return AARUF_ERROR_NOT_ENOUGH_MEMORY;
+    }
+
+    uint32_t loose_needed = 0;
+    bool     mapped       = true;
+
+    for(size_t i = 0; i < count; i++)
+    {
+        if(sectors[i].flags & kFloppySectorNoDataField)
+        {
+            addresses[i] = UINT64_MAX;
+            continue;
+        }
+
+        if(!tl_canonical_address(ctx, info->head, info->track, info->subtrack, &sectors[i], &addresses[i]))
+        {
+            loose[i] = true;
+            loose_needed++;
+            mapped = false;
+            continue;
+        }
+
+        // A repeated ID is the next twin of the first sector with that address
+        for(size_t j = 0; j < i; j++)
+            if(!loose[j] && addresses[j] == addresses[i]) twins[i]++;
+
+        if(twins[i] > 0) mapped = false;
+    }
+
+    // Loose addresses: the ones the track owned first, then new ones at the end of the overflow area
+    const uint32_t reused   = loose_needed < entry->loose_count ? loose_needed : entry->loose_count;
+    const uint64_t fresh    = loose_needed - reused;
+    const uint64_t overflow = ctx->no_user_data_ddt ? 0 : ctx->user_data_ddt_header.overflow;
+    uint64_t       next     = ctx->floppy_next_loose > ctx->floppy_mapped_overflow ? ctx->floppy_next_loose
+                                                                                    : ctx->floppy_mapped_overflow;
+
+    if(ctx->no_user_data_ddt || next + fresh > overflow)
+    {
+        const uint64_t user = ctx->no_user_data_ddt ? 0 : ctx->image_info.Sectors;
+        const uint64_t need = next + fresh > overflow ? next + fresh : overflow;
+
+        res = ddt_resize_v2(ctx, user, need);
+    }
+
+    if(res == AARUF_STATUS_OK)
+    {
+        uint32_t taken = 0;
+
+        for(size_t i = 0; i < count; i++)
+        {
+            if(!loose[i]) continue;
+
+            const uint64_t index = taken < reused ? entry->loose[taken] : next++;
+
+            addresses[i] = ctx->image_info.Sectors + index;
+
+            if(taken >= reused && !tl_own_loose(entry, index))
+            {
+                res = AARUF_ERROR_NOT_ENOUGH_MEMORY;
+                break;
+            }
+
+            taken++;
+        }
+
+        if(next > ctx->floppy_next_loose) ctx->floppy_next_loose = next;
+    }
+
+    // Second pass: the data, then the records
+    for(size_t i = 0; res == AARUF_STATUS_OK && i < count; i++)
+    {
+        const FloppySectorInfo *sector = &sectors[i];
+
+        if(addresses[i] == UINT64_MAX || sector->length == 0) continue;
+
+        res = tl_write_sector_data(ctx, addresses[i], twins[i], long_sectors, data + sector->offset, sector->status,
+                                   sector->length);
+    }
+
+    if(res == AARUF_STATUS_OK)
+    {
+        for(size_t i = 0; i < count; i++)
+        {
+            const FloppySectorInfo *sector = &sectors[i];
+            TrackLayoutSector      *record = &entry->sectors[i];
+
+            memset(record, 0, sizeof(TrackLayoutSector));
+            record->ddtIndex      = addresses[i] == UINT64_MAX ? UINT64_MAX : tl_index_of_address(ctx, addresses[i]);
+            record->twinIndex     = (uint16_t)twins[i];
+            record->bitOffset     = sector->bitOffset;
+            record->dataBitOffset = sector->dataBitOffset;
+            record->idCylinder    = sector->idCylinder;
+            record->idSector      = sector->idSector;
+            record->flags         = sector->flags;
+            record->idHead        = sector->idHead;
+            record->idSizeCode    = sector->idSizeCode;
+            record->idFormat      = sector->idFormat;
+            record->encoding      = sector->encoding;
+        }
+
+        entry->info.encoding     = info->encoding;
+        entry->info.dataRateKbps = info->dataRateKbps;
+        entry->info.rpm          = info->rpm;
+        entry->info.sectorCount  = (uint16_t)count;
+
+        // Mapped is the library's to say: every sector at its canonical address, no twin, nothing loose
+        entry->info.flags = (uint16_t)(info->flags & ~kFloppyTrackMapped);
+        if(mapped && count > 0) entry->info.flags |= kFloppyTrackMapped;
+        if(count == 0) entry->info.flags |= kFloppyTrackUnformatted;
+    }
+
+    ctx->dirty_track_layout = true;
+
+    free(addresses);
+    free(twins);
+    free(loose);
+
+    return res;
+}
+
+/**
+ * @brief Writes a whole physical floppy track, replacing what it had.
+ *
+ * sectors lists the track's sectors in physical order: their ID fields as recorded, flags, encoding (0 = the
+ * track's), bit offsets, status, and where their data is in data (offset and length). A sector with the NoDataField
+ * flag has no data and no address; a sector with status SectorStatusNotDumped and length 0 exists but was not imaged.
+ * The library assigns the addresses (see tl_write_track()) and writes the data through aaruf_write_sector(), or
+ * aaruf_write_sector_twin() for repeated IDs.
+ *
+ * @param context Image context, in write mode.
+ * @param info The track: head, track, subtrack, encoding, flags, data rate and rpm (sectorCount is ignored).
+ * @param sectors The sectors, in physical order.
+ * @param count Number of sectors (elements).
+ * @param data Data of every sector.
+ * @param length Bytes in data.
+ * @retval AARUF_STATUS_OK The track was written.
+ * @retval AARUF_ERROR_INCORRECT_DATA_SIZE A sector's data is outside data, or a record is inconsistent.
+ * @return Any error of aaruf_write_sector() or aaruf_write_sector_twin().
+ */
+AARU_EXPORT int32_t AARU_CALL aaruf_write_floppy_track(void *context, const FloppyTrackInfo *info,
+                                                       const FloppySectorInfo *sectors, const size_t count,
+                                                       const uint8_t *data, const size_t length)
+{
+    TRACE("Entering aaruf_write_floppy_track(%p, %p, %p, %zu, %p, %zu)", context, (const void *)info,
+          (const void *)sectors, count, (const void *)data, length);
+
+    aaruformat_context *ctx = NULL;
+    int32_t             res = tl_validate_context(context, true, &ctx);
+
+    if(res != AARUF_STATUS_OK) return res;
+
+    res = tl_write_track(ctx, info, sectors, count, data, length, false);
+
+    TRACE("Exiting aaruf_write_floppy_track() = %d", res);
+    return res;
+}
+
+/**
+ * @brief Writes a whole physical floppy track of long sectors, replacing what it had.
+ *
+ * As aaruf_write_floppy_track(), with each sector's data in the layout of aaruf_write_sector_long(): data and tag for
+ * Apple media. On media with no long form of their sectors it is aaruf_write_floppy_track().
+ */
+AARU_EXPORT int32_t AARU_CALL aaruf_write_floppy_track_long(void *context, const FloppyTrackInfo *info,
+                                                            const FloppySectorInfo *sectors, const size_t count,
+                                                            const uint8_t *data, const size_t length)
+{
+    TRACE("Entering aaruf_write_floppy_track_long(%p, %p, %p, %zu, %p, %zu)", context, (const void *)info,
+          (const void *)sectors, count, (const void *)data, length);
+
+    aaruformat_context *ctx = NULL;
+    int32_t             res = tl_validate_context(context, true, &ctx);
+
+    if(res != AARUF_STATUS_OK) return res;
+
+    res = tl_write_track(ctx, info, sectors, count, data, length, true);
+
+    TRACE("Exiting aaruf_write_floppy_track_long() = %d", res);
+    return res;
+}
+
+/** True if every sector of a track is at its canonical address: none is a twin or has a loose address. */
+static bool tl_track_mapped(const aaruformat_context *ctx, const TrackLayoutTrackEntry *entry)
+{
+    if(entry->info.sectorCount == 0) return false;
+
+    for(uint32_t i = 0; i < entry->info.sectorCount; i++)
+    {
+        const TrackLayoutSector *record = &entry->sectors[i];
+
+        if(record->ddtIndex == UINT64_MAX) continue;
+        if(record->twinIndex != 0) return false;
+
+        const uint64_t address = tl_address_of_index(ctx, record->ddtIndex);
+
+        for(uint32_t l = 0; l < entry->loose_count; l++)
+            if(ctx->image_info.Sectors + entry->loose[l] == address) return false;
+    }
+
+    return true;
+}
+
+/** Writes one sector of a track: appends it (slot == sector count) or replaces the data and state of that slot. */
+static int32_t tl_write_sector(aaruformat_context *ctx, const uint32_t head, const uint16_t track,
+                               const uint8_t subtrack, const uint32_t slot, const FloppySectorInfo *info,
+                               const uint8_t *data, const uint32_t length, const bool long_sector)
+{
+    if(info == NULL || (length > 0 && data == NULL)) return AARUF_ERROR_INCORRECT_DATA_SIZE;
+
+    FloppySectorInfo sector = *info;
+    sector.offset           = 0;
+    sector.length           = length;
+
+    if(!tl_valid_sectors(&sector, 1, length)) return AARUF_ERROR_INCORRECT_DATA_SIZE;
+
+    TrackLayoutTrackEntry *entry = track_layout_find(ctx, head, track, subtrack);
+    const uint32_t         count = entry == NULL ? 0 : entry->info.sectorCount;
+
+    if(slot > count || slot >= UINT16_MAX) return AARUF_ERROR_SECTOR_OUT_OF_BOUNDS;
+
+    // Replacing: the ID must stay, so does the address; only the data and the sector's state change
+    if(slot < count)
+    {
+        TrackLayoutSector *record    = &entry->sectors[slot];
+        const uint16_t     identity  = kFloppySectorNoDataField | kFloppySectorNoIdField;
+        const bool         same_id   = record->idCylinder == sector.idCylinder && record->idHead == sector.idHead &&
+                                       record->idSector == sector.idSector &&
+                                       (record->flags & identity) == (sector.flags & identity);
+
+        if(!same_id) return AARUF_ERROR_INCORRECT_DATA_SIZE;
+
+        if(record->ddtIndex != UINT64_MAX && length > 0)
+        {
+            const int32_t res = tl_write_sector_data(ctx, tl_address_of_index(ctx, record->ddtIndex),
+                                                     record->twinIndex, long_sector, data, sector.status, length);
+
+            if(res != AARUF_STATUS_OK) return res;
+        }
+
+        record->flags         = sector.flags;
+        record->idSizeCode    = sector.idSizeCode;
+        record->idFormat      = sector.idFormat;
+        record->encoding      = sector.encoding;
+        record->bitOffset     = sector.bitOffset;
+        record->dataBitOffset = sector.dataBitOffset;
+
+        ctx->dirty_track_layout = true;
+        return AARUF_STATUS_OK;
+    }
+
+    // Appending: the address assignment of a whole track, for one more sector
+    if(entry == NULL)
+    {
+        entry = track_layout_get(ctx, head, track, subtrack);
+        if(entry == NULL) return AARUF_ERROR_NOT_ENOUGH_MEMORY;
+    }
+
+    if(!track_layout_reserve(entry, count + 1)) return AARUF_ERROR_NOT_ENOUGH_MEMORY;
+
+    uint64_t address = UINT64_MAX;
+    uint32_t twin    = 0;
+    int32_t  res     = AARUF_STATUS_OK;
+
+    if(!(sector.flags & kFloppySectorNoDataField))
+    {
+        if(tl_canonical_address(ctx, head, track, subtrack, &sector, &address))
+        {
+            for(uint32_t i = 0; i < count; i++)
+                if(entry->sectors[i].ddtIndex == tl_index_of_address(ctx, address)) twin++;
+        }
+        else
+        {
+            const uint64_t overflow = ctx->no_user_data_ddt ? 0 : ctx->user_data_ddt_header.overflow;
+            uint64_t       next     = ctx->floppy_next_loose > ctx->floppy_mapped_overflow
+                                          ? ctx->floppy_next_loose
+                                          : ctx->floppy_mapped_overflow;
+
+            if(ctx->no_user_data_ddt || next + 1 > overflow)
+                res = ddt_resize_v2(ctx, ctx->no_user_data_ddt ? 0 : ctx->image_info.Sectors, next + 1);
+
+            if(res != AARUF_STATUS_OK) return res;
+
+            if(!tl_own_loose(entry, next)) return AARUF_ERROR_NOT_ENOUGH_MEMORY;
+
+            address                = ctx->image_info.Sectors + next;
+            ctx->floppy_next_loose = next + 1;
+        }
+
+        if(length > 0) res = tl_write_sector_data(ctx, address, twin, long_sector, data, sector.status, length);
+
+        if(res != AARUF_STATUS_OK) return res;
+    }
+
+    TrackLayoutSector *record = &entry->sectors[count];
+    memset(record, 0, sizeof(TrackLayoutSector));
+    record->ddtIndex      = address == UINT64_MAX ? UINT64_MAX : tl_index_of_address(ctx, address);
+    record->twinIndex     = (uint16_t)twin;
+    record->bitOffset     = sector.bitOffset;
+    record->dataBitOffset = sector.dataBitOffset;
+    record->idCylinder    = sector.idCylinder;
+    record->idSector      = sector.idSector;
+    record->flags         = sector.flags;
+    record->idHead        = sector.idHead;
+    record->idSizeCode    = sector.idSizeCode;
+    record->idFormat      = sector.idFormat;
+    record->encoding      = sector.encoding;
+
+    entry->info.sectorCount = (uint16_t)(count + 1);
+    entry->info.flags &= (uint16_t)~(kFloppyTrackUnformatted | kFloppyTrackMapped);
+    if(tl_track_mapped(ctx, entry)) entry->info.flags |= kFloppyTrackMapped;
+
+    ctx->dirty_track_layout = true;
+    return AARUF_STATUS_OK;
+}
+
+/**
+ * @brief Writes one physical sector of a floppy track.
+ *
+ * slot equal to the track's number of sectors appends the sector, getting its address as a whole-track write would
+ * (creating the track if it has none). A lower slot replaces that sector's data, flags and state; its ID field must
+ * stay the same, as it decides the address: to change IDs, rewrite the track.
+ *
+ * @param context Image context, in write mode.
+ * @param head Physical head.
+ * @param track Physical track.
+ * @param subtrack Quarter or half step, 0 normally.
+ * @param slot Position of the sector in the track, in physical order.
+ * @param info The sector: ID field, flags, encoding, bit offsets and status (offset and length are ignored).
+ * @param data The sector's data, or NULL with length 0.
+ * @param length Bytes in data.
+ * @retval AARUF_STATUS_OK The sector was written.
+ * @retval AARUF_ERROR_SECTOR_OUT_OF_BOUNDS The slot is past the end of the track.
+ * @retval AARUF_ERROR_INCORRECT_DATA_SIZE The record is inconsistent, or a replacement changes the ID field.
+ */
+AARU_EXPORT int32_t AARU_CALL aaruf_write_floppy_sector(void *context, const uint32_t head, const uint16_t track,
+                                                        const uint8_t subtrack, const uint32_t slot,
+                                                        const FloppySectorInfo *info, const uint8_t *data,
+                                                        const uint32_t length)
+{
+    aaruformat_context *ctx = NULL;
+    int32_t             res = tl_validate_context(context, true, &ctx);
+
+    if(res != AARUF_STATUS_OK) return res;
+
+    return tl_write_sector(ctx, head, track, subtrack, slot, info, data, length, false);
+}
+
+/**
+ * @brief Writes one physical long sector of a floppy track. As aaruf_write_floppy_sector(), with the data in the
+ * layout of aaruf_write_sector_long().
+ */
+AARU_EXPORT int32_t AARU_CALL aaruf_write_floppy_sector_long(void *context, const uint32_t head, const uint16_t track,
+                                                             const uint8_t subtrack, const uint32_t slot,
+                                                             const FloppySectorInfo *info, const uint8_t *data,
+                                                             const uint32_t length)
+{
+    aaruformat_context *ctx = NULL;
+    int32_t             res = tl_validate_context(context, true, &ctx);
+
+    if(res != AARUF_STATUS_OK) return res;
+
+    return tl_write_sector(ctx, head, track, subtrack, slot, info, data, length, true);
+}
+
+/** Address and twin index of a slot, or an error if the slot does not exist or has no data field. */
+static int32_t tl_slot_location(const aaruformat_context *ctx, const uint32_t head, const uint16_t track,
+                                const uint8_t subtrack, const uint32_t slot, const TrackLayoutTrackEntry **entry,
+                                uint64_t *address, uint32_t *twin)
+{
+    *entry = track_layout_find(ctx, head, track, subtrack);
+
+    if(*entry == NULL) return AARUF_ERROR_TRACK_NOT_FOUND;
+
+    if(slot >= (*entry)->info.sectorCount) return AARUF_ERROR_SECTOR_NOT_FOUND;
+
+    const TrackLayoutSector *record = &(*entry)->sectors[slot];
+
+    if(record->ddtIndex == UINT64_MAX)
+    {
+        *address = UINT64_MAX;
+        *twin    = 0;
+        return AARUF_STATUS_OK;
+    }
+
+    *address = tl_address_of_index(ctx, record->ddtIndex);
+    *twin    = record->twinIndex;
+    return AARUF_STATUS_OK;
+}
+
+/**
+ * @brief Writes a sector tag of one physical sector of a floppy track.
+ *
+ * The tag goes to the sector's address, or to its twin instance for a repeated ID, through
+ * aaruf_write_sector_twin_tag(). A sector with no data field has no address, so it cannot carry tags.
+ *
+ * @retval AARUF_ERROR_TRACK_NOT_FOUND The track has no layout.
+ * @retval AARUF_ERROR_SECTOR_NOT_FOUND The slot does not exist, or the sector has no data field.
+ * @return Any error of aaruf_write_sector_twin_tag().
+ */
+AARU_EXPORT int32_t AARU_CALL aaruf_write_floppy_sector_tag(void *context, const uint32_t head, const uint16_t track,
+                                                            const uint8_t subtrack, const uint32_t slot,
+                                                            const int32_t tag, const uint8_t *data,
+                                                            const uint32_t length)
+{
+    aaruformat_context *ctx = NULL;
+    int32_t             res = tl_validate_context(context, true, &ctx);
+
+    if(res != AARUF_STATUS_OK) return res;
+
+    const TrackLayoutTrackEntry *entry   = NULL;
+    uint64_t                     address = 0;
+    uint32_t                     twin    = 0;
+
+    res = tl_slot_location(ctx, head, track, subtrack, slot, &entry, &address, &twin);
+
+    if(res != AARUF_STATUS_OK) return res;
+
+    if(address == UINT64_MAX) return AARUF_ERROR_SECTOR_NOT_FOUND;
+
+    return aaruf_write_sector_twin_tag(ctx, address, false, twin, data, length, tag);
+}
+
+/**
+ * @brief Sets the encoding, flags, data rate and rpm of a floppy track, creating it with no sectors if it has no
+ * layout (an unformatted track, for example). The Mapped flag stays the library's.
+ */
+AARU_EXPORT int32_t AARU_CALL aaruf_set_floppy_track_info(void *context, const FloppyTrackInfo *info)
+{
+    aaruformat_context *ctx = NULL;
+    int32_t             res = tl_validate_context(context, true, &ctx);
+
+    if(res != AARUF_STATUS_OK) return res;
+
+    if(info == NULL) return AARUF_ERROR_INCORRECT_DATA_SIZE;
+
+    TrackLayoutTrackEntry *entry = track_layout_get(ctx, info->head, info->track, info->subtrack);
+
+    if(entry == NULL) return AARUF_ERROR_NOT_ENOUGH_MEMORY;
+
+    const uint16_t mapped    = entry->info.flags & kFloppyTrackMapped;
+    entry->info.encoding     = info->encoding;
+    entry->info.dataRateKbps = info->dataRateKbps;
+    entry->info.rpm          = info->rpm;
+    entry->info.flags        = (uint16_t)(info->flags & ~kFloppyTrackMapped) | mapped;
+
+    ctx->dirty_track_layout = true;
+    return AARUF_STATUS_OK;
+}
+
+/**
+ * @brief Removes the layout of a floppy track. Its sectors' addresses go back to not dumped, and the loose overflow
+ * addresses it owned stay unused.
+ */
+AARU_EXPORT int32_t AARU_CALL aaruf_clear_floppy_track(void *context, const uint32_t head, const uint16_t track,
+                                                       const uint8_t subtrack)
+{
+    aaruformat_context *ctx = NULL;
+    int32_t             res = tl_validate_context(context, true, &ctx);
+
+    if(res != AARUF_STATUS_OK) return res;
+
+    TrackLayoutTrackEntry *entry = track_layout_find(ctx, head, track, subtrack);
+
+    if(entry == NULL) return AARUF_STATUS_OK;
+
+    if(!ctx->no_user_data_ddt)
+    {
+        res = tl_release_track(ctx, entry);
+        if(res != AARUF_STATUS_OK) return res;
+    }
+
+    HASH_DEL(ctx->track_layout, entry);
+    track_layout_free_entry(entry);
+
+    ctx->dirty_track_layout = true;
+    return AARUF_STATUS_OK;
+}

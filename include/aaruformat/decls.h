@@ -156,6 +156,25 @@ AARU_EXPORT int32_t AARU_CALL aaruf_set_floppy_mappings(void *context, const Tra
                                                         size_t count);
 AARU_EXPORT int32_t AARU_CALL aaruf_get_floppy_mappings(const void *context, TrackLayoutMapping *mappings,
                                                         size_t *count);
+AARU_EXPORT int32_t AARU_CALL aaruf_write_floppy_track(void *context, const FloppyTrackInfo *info,
+                                                       const FloppySectorInfo *sectors, size_t count,
+                                                       const uint8_t *data, size_t length);
+AARU_EXPORT int32_t AARU_CALL aaruf_write_floppy_track_long(void *context, const FloppyTrackInfo *info,
+                                                            const FloppySectorInfo *sectors, size_t count,
+                                                            const uint8_t *data, size_t length);
+AARU_EXPORT int32_t AARU_CALL aaruf_write_floppy_sector(void *context, uint32_t head, uint16_t track,
+                                                        uint8_t subtrack, uint32_t slot, const FloppySectorInfo *info,
+                                                        const uint8_t *data, uint32_t length);
+AARU_EXPORT int32_t AARU_CALL aaruf_write_floppy_sector_long(void *context, uint32_t head, uint16_t track,
+                                                             uint8_t subtrack, uint32_t slot,
+                                                             const FloppySectorInfo *info, const uint8_t *data,
+                                                             uint32_t length);
+AARU_EXPORT int32_t AARU_CALL aaruf_write_floppy_sector_tag(void *context, uint32_t head, uint16_t track,
+                                                            uint8_t subtrack, uint32_t slot, int32_t tag,
+                                                            const uint8_t *data, uint32_t length);
+AARU_EXPORT int32_t AARU_CALL aaruf_set_floppy_track_info(void *context, const FloppyTrackInfo *info);
+AARU_EXPORT int32_t AARU_CALL aaruf_clear_floppy_track(void *context, uint32_t head, uint16_t track,
+                                                       uint8_t subtrack);
 
 AARU_EXPORT int32_t AARU_CALL aaruf_verify_image(void *context);
 
