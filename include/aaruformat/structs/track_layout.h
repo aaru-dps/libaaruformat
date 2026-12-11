@@ -33,6 +33,9 @@
  *   TrackLayoutMapping mappings[header.mappings];
  *   TrackLayoutTrack   tracks[header.tracks];     // sorted by head, track and subtrack
  *   TrackLayoutSector  sectors[header.sectors];   // each track's sectors, in physical order
+ *   then header.skewTables times:
+ *     TrackLayoutSkewTable table;
+ *     uint16_t             positions[table.entries];   // zero padded to a multiple of 4 entries
  * @endcode
  *
  * Every structure is packed and has its fields at naturally aligned offsets, and its size is a multiple of 8, so
@@ -55,7 +58,7 @@ typedef struct TrackLayoutHeader
     uint32_t identifier;   ///< BlockType::TrackLayoutBlock ("TKLY").
     uint16_t compression;  ///< CompressionType of the payload (None, Lzma or Zstd).
     uint8_t  mappings;     ///< Number of TrackLayoutMapping entries.
-    uint8_t  reserved;     ///< Must be 0.
+    uint8_t  skewTables;   ///< Number of sector skew tables, after the sectors.
     uint32_t tracks;       ///< Number of TrackLayoutTrack entries.
     uint32_t reserved2;    ///< Must be 0.
     uint64_t sectors;      ///< Number of TrackLayoutSector entries.
@@ -74,8 +77,10 @@ typedef struct TrackLayoutHeader
  *   ordinal = order == Interleaved     ? (track - firstCylinder) * heads + (head - firstHead)
  *           : order == SidesSequential ? (head - firstHead) * cylinders + (track - firstCylinder)
  *           : as SidesSequential (SidesSerpentine), but odd heads count from lastCylinder down
- *   address = firstLba + ordinal * sectorsPerTrack + (idSector - firstSectorId)
+ *   address = firstLba + ordinal * sectorsPerTrack + position(idSector - firstSectorId)
  * @endcode
+ * position(n) is n, or entry n of the mapping's skew table: soft-interleaved formats (Apple II DOS 3.3 and ProDOS,
+ * CP/M) number the sectors of a track in an order that is not their ID order.
  * In the User region the address is the LBA. In the Overflow region it is relative to the overflow area, and the
  * ordinary API reads it as LBA (user sectors + address).
  */
@@ -92,8 +97,24 @@ typedef struct TrackLayoutMapping
     uint8_t  region;           ///< FloppyMappingRegion.
     uint8_t  order;            ///< FloppyTrackOrder.
     uint8_t  sizeCode;         ///< Expected N (size code) of the sectors.
-    uint8_t  reserved[7];      ///< Must be 0.
+    uint8_t  skewTable;        ///< Sector skew table (1-based), 0 for none: see TrackLayoutSkewTable.
+    uint8_t  reserved[6];      ///< Must be 0.
 } TrackLayoutMapping;
+
+/**
+ * @struct TrackLayoutSkewTable
+ * @brief Header of a sector skew table: the position in its track of each sector ID of a mapping. 8 bytes.
+ *
+ * Followed by `entries` uint16_t positions (entry n for sector ID firstSectorId + n), a permutation of
+ * 0..entries-1, zero padded to a multiple of 4 entries. A mapping that uses a table has as many sectors per track as
+ * the table has entries.
+ */
+typedef struct TrackLayoutSkewTable
+{
+    uint16_t entries;    ///< Number of positions.
+    uint16_t reserved0;  ///< Must be 0.
+    uint32_t reserved1;  ///< Must be 0.
+} TrackLayoutSkewTable;
 
 /**
  * @struct TrackLayoutTrack

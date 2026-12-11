@@ -911,3 +911,88 @@ TEST_F(TrackLayoutFixture, ErasureCodingRecoversBlock)
     EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
     remove(kFilename);
 }
+
+/// Apple II DOS 3.3 numbers the sectors of a track in another order than their IDs: a skew table gives it.
+TEST_F(TrackLayoutFixture, SkewTable)
+{
+    const char *kFilename = "test_track_layout_skew.aif";
+    void       *ctx = aaruf_create(kFilename, Apple33SS, 256, 560, 0, 0, kOptions,
+                                   reinterpret_cast<const uint8_t *>("gtest"), 5, 0, 0, false);
+    ASSERT_NE(ctx, nullptr);
+
+    // Position in the track (logical sector) of each physical sector ID
+    const uint16_t dos33[16] = {0, 7, 14, 6, 13, 5, 12, 4, 11, 3, 10, 2, 9, 1, 8, 15};
+    const uint16_t repeated[3] = {0, 1, 1};
+
+    EXPECT_EQ(aaruf_set_floppy_skew_table(ctx, 1, repeated, 3), AARUF_ERROR_INVALID_FLOPPY_MAPPING);
+    EXPECT_EQ(aaruf_set_floppy_skew_table(ctx, 0, dos33, 16), AARUF_ERROR_INVALID_FLOPPY_MAPPING);
+    ASSERT_EQ(aaruf_set_floppy_skew_table(ctx, 1, dos33, 16), AARUF_STATUS_OK);
+
+    TrackLayoutMapping mapping = Mapping(0, kFloppyMappingRegionUser, 0, 34, 0, 0, 16, 0, 256, 1);
+    mapping.skewTable          = 2;
+    EXPECT_EQ(aaruf_set_floppy_mappings(ctx, &mapping, 1), AARUF_ERROR_INVALID_FLOPPY_MAPPING) << "table not set";
+    mapping.skewTable       = 1;
+    mapping.sectorsPerTrack = 13;
+    mapping.lastCylinder    = 42;
+    EXPECT_EQ(aaruf_set_floppy_mappings(ctx, &mapping, 1), AARUF_ERROR_INVALID_FLOPPY_MAPPING) << "wrong length";
+    mapping.sectorsPerTrack = 16;
+    mapping.lastCylinder    = 34;
+    ASSERT_EQ(aaruf_set_floppy_mappings(ctx, &mapping, 1), AARUF_STATUS_OK);
+
+    // Track 3, sectors in physical ID order
+    std::vector<FloppySectorInfo> sectors;
+    std::vector<uint8_t>          data;
+    for(uint16_t id = 0; id < 16; id++)
+    {
+        const auto bytes = Pattern(256, static_cast<uint8_t>(id));
+        sectors.push_back(Sector(3, 0, id, 1, 0, SectorStatusDumped, static_cast<uint32_t>(data.size()), 256));
+        data.insert(data.end(), bytes.begin(), bytes.end());
+    }
+
+    const FloppyTrackInfo info = Track(0, 3, kFloppyEncodingAppleGcr62, kFloppyTrackComplete, 0);
+    ASSERT_EQ(aaruf_write_floppy_track(ctx, &info, sectors.data(), sectors.size(), data.data(), data.size()),
+              AARUF_STATUS_OK);
+
+    // A sector written by address gets the ID its position has
+    const auto by_address = Pattern(256, 0xEE);
+    ASSERT_EQ(aaruf_write_sector(ctx, 4 * 16 + 7, false, by_address.data(), SectorStatusDumped, 256), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+    EXPECT_EQ(aaruf_verify_image(ctx), AARUF_STATUS_OK);
+
+    const auto layout = Layout(ctx, 0, 3, nullptr);
+    ASSERT_EQ(layout.size(), 16u);
+
+    for(uint16_t id = 0; id < 16; id++)
+    {
+        EXPECT_EQ(layout[id].sectorAddress, 3u * 16u + dos33[id]) << id;
+
+        std::vector<uint8_t> sector(256);
+        uint32_t             length = 256;
+        uint8_t              status = 0;
+        ASSERT_EQ(aaruf_read_sector(ctx, 3 * 16 + dos33[id], false, sector.data(), &length, &status), AARUF_STATUS_OK);
+        EXPECT_EQ(sector, Pattern(256, static_cast<uint8_t>(id))) << id;
+    }
+
+    // Position 7 of track 4 is sector ID 1
+    const auto generated = Layout(ctx, 0, 4, nullptr);
+    ASSERT_EQ(generated.size(), 1u);
+    EXPECT_EQ(generated[0].idSector, 1);
+
+    uint16_t table[16];
+    size_t   count = 16;
+    ASSERT_EQ(aaruf_get_floppy_skew_table(ctx, 1, table, &count), AARUF_STATUS_OK);
+    ASSERT_EQ(count, 16u);
+    EXPECT_EQ(memcmp(table, dos33, sizeof(dos33)), 0);
+
+    uint64_t address = 0;
+    uint8_t  kind    = 0;
+    ASSERT_EQ(aaruf_floppy_chs_to_address(ctx, 0, 10, 2, &address, &kind), AARUF_STATUS_OK);
+    EXPECT_EQ(address, 10u * 16u + 14u);
+
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}
+

@@ -535,6 +535,8 @@ typedef struct aaruformat_context
     uint8_t                floppy_mapping_count;   ///< Entries in floppy_mappings.
     uint64_t               floppy_mapped_overflow; ///< Overflow addresses the mappings reserve (loose ones come after).
     uint64_t               floppy_next_loose;      ///< Next loose overflow address to hand out.
+    uint16_t              *floppy_skew_tables[255]; ///< Sector skew tables 1..255 (index - 1); NULL if not set.
+    uint16_t               floppy_skew_entries[255]; ///< Entries of each sector skew table.
     bool                   dirty_track_layout;     ///< True if the track layout block must be written on close.
     bool                   track_layout_writing;   ///< True while the track layout writes sectors (no records to add).
 } aaruformat_context;
