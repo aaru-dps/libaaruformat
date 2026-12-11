@@ -536,6 +536,7 @@ typedef struct aaruformat_context
     uint64_t               floppy_mapped_overflow; ///< Overflow addresses the mappings reserve (loose ones come after).
     uint64_t               floppy_next_loose;      ///< Next loose overflow address to hand out.
     bool                   dirty_track_layout;     ///< True if the track layout block must be written on close.
+    bool                   track_layout_writing;   ///< True while the track layout writes sectors (no records to add).
 } aaruformat_context;
 
 #ifndef AARUFORMAT_CONTEXT_DECLARED

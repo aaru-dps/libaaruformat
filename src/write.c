@@ -282,6 +282,9 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector(void *context, uint64_t sector_
         return AARUF_ERROR_INVALID_SECTOR_LENGTH;
     }
 
+    // A sector written by address that a floppy mapping covers gets its record in the track layout
+    if(!negative) track_layout_note_lba_write(ctx, sector_address);
+
     if(length > header_biggest_sector_size(&ctx->header)) set_header_biggest_sector_size(&ctx->header, length);
 
     // The checksums read from a resumed image describe the user sectors as they were: once one is written they are no
@@ -2576,6 +2579,9 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector_tag(void *context, const uint64
         FATAL("Invalid data or length");
         return AARUF_ERROR_INCORRECT_DATA_SIZE;
     }
+
+    // A tag written by address that a floppy mapping covers gives its sector a record in the track layout
+    if(!negative && ctx->image_info.MetadataMediaType == BlockMedia) track_layout_note_lba_write(ctx, sector_address);
 
     uint64_t corrected_sector_address = sector_address;
 

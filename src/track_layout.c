@@ -613,19 +613,23 @@ static int32_t tl_write_sector_data(aaruformat_context *ctx, const uint64_t addr
                                     const bool long_sector, const uint8_t *data, const uint8_t status,
                                     const uint32_t length)
 {
-    int32_t res;
+    int32_t res = AARUF_ERROR_INCORRECT_MEDIA_TYPE;
+
+    // The track layout keeps its own records: the sector writes must not add any
+    ctx->track_layout_writing = true;
 
     if(long_sector)
-    {
         res = twin == 0 ? aaruf_write_sector_long(ctx, address, false, data, status, length)
                         : aaruf_write_sector_twin_long(ctx, address, false, twin, data, status, length);
 
-        // Media with no long form of their sectors take the long variants as the plain ones
-        if(res != AARUF_ERROR_INCORRECT_MEDIA_TYPE) return res;
-    }
+    // Media with no long form of their sectors take the long variants as the plain ones
+    if(res == AARUF_ERROR_INCORRECT_MEDIA_TYPE)
+        res = twin == 0 ? aaruf_write_sector(ctx, address, false, data, status, length)
+                        : aaruf_write_sector_twin(ctx, address, false, twin, data, status, length);
 
-    return twin == 0 ? aaruf_write_sector(ctx, address, false, data, status, length)
-                     : aaruf_write_sector_twin(ctx, address, false, twin, data, status, length);
+    ctx->track_layout_writing = false;
+
+    return res;
 }
 
 /** Checks the records of a track given to a write. */
@@ -1108,7 +1112,11 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_floppy_sector_tag(void *context, const
 
     if(address == UINT64_MAX) return AARUF_ERROR_SECTOR_NOT_FOUND;
 
-    return aaruf_write_sector_twin_tag(ctx, address, false, twin, data, length, tag);
+    ctx->track_layout_writing = true;
+    res                       = aaruf_write_sector_twin_tag(ctx, address, false, twin, data, length, tag);
+    ctx->track_layout_writing = false;
+
+    return res;
 }
 
 /**
@@ -1165,4 +1173,88 @@ AARU_EXPORT int32_t AARU_CALL aaruf_clear_floppy_track(void *context, const uint
 
     ctx->dirty_track_layout = true;
     return AARUF_STATUS_OK;
+}
+
+/* ------------------------------------------------------------------------------------------------------------------ */
+/* Records of sectors written by address                                                                              */
+/* ------------------------------------------------------------------------------------------------------------------ */
+
+/**
+ * Gives a sector written by address its record in the track layout, when a mapping covers the address and the sector
+ * has none yet. The record has the ID the mapping inverts to, and goes in ID order in a track the library generated
+ * (LogicalOrder), or at the end of a track written physically, which then no longer lists all its sectors as written.
+ * Writes made by the track layout itself and twin writes add nothing.
+ */
+void track_layout_note_lba_write(aaruformat_context *ctx, const uint64_t sector_address)
+{
+    if(ctx->floppy_mapping_count == 0 || ctx->track_layout_writing || ctx->twin_write_active) return;
+
+    const bool     overflow = sector_address >= ctx->image_info.Sectors;
+    const uint64_t relative = overflow ? sector_address - ctx->image_info.Sectors : sector_address;
+
+    for(uint8_t m = 0; m < ctx->floppy_mapping_count; m++)
+    {
+        const TrackLayoutMapping *mapping = &ctx->floppy_mappings[m];
+        uint32_t                  head;
+        uint16_t                  track;
+        uint16_t                  id_sector;
+
+        if((mapping->region == kFloppyMappingRegionOverflow) != overflow) continue;
+        if(!track_layout_mapping_location(mapping, relative, &head, &track, &id_sector)) continue;
+
+        const uint64_t         index = tl_index_of_address(ctx, sector_address);
+        TrackLayoutTrackEntry *entry = track_layout_find(ctx, head, track, 0);
+
+        if(entry != NULL)
+            for(uint32_t i = 0; i < entry->info.sectorCount; i++)
+                if(entry->sectors[i].ddtIndex == index) return;
+
+        bool created = false;
+
+        if(entry == NULL)
+        {
+            entry = track_layout_get(ctx, head, track, 0);
+            if(entry == NULL) return;
+
+            entry->info.flags = kFloppyTrackLogicalOrder;
+            created           = true;
+        }
+
+        if(entry->info.sectorCount == UINT16_MAX || !track_layout_reserve(entry, entry->info.sectorCount + 1U))
+        {
+            FATAL("Could not add the record of a sector written by address to the track layout");
+            if(created)
+            {
+                HASH_DEL(ctx->track_layout, entry);
+                track_layout_free_entry(entry);
+            }
+            return;
+        }
+
+        // In ID order in a generated track; at the end of a physical one
+        uint32_t position = entry->info.sectorCount;
+
+        if(entry->info.flags & kFloppyTrackLogicalOrder)
+            while(position > 0 && entry->sectors[position - 1].idSector > id_sector) position--;
+        else
+            entry->info.flags &= (uint16_t)~kFloppyTrackComplete;
+
+        memmove(&entry->sectors[position + 1], &entry->sectors[position],
+                (entry->info.sectorCount - position) * sizeof(TrackLayoutSector));
+
+        TrackLayoutSector *record = &entry->sectors[position];
+        memset(record, 0, sizeof(TrackLayoutSector));
+        record->ddtIndex   = index;
+        record->idCylinder = track;
+        record->idHead     = (uint8_t)head;
+        record->idSector   = id_sector;
+        record->idSizeCode = mapping->sizeCode;
+
+        entry->info.sectorCount++;
+        entry->info.flags &= (uint16_t)~(kFloppyTrackUnformatted | kFloppyTrackMapped);
+        if(tl_track_mapped(ctx, entry)) entry->info.flags |= kFloppyTrackMapped;
+
+        ctx->dirty_track_layout = true;
+        return;
+    }
 }
