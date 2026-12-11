@@ -80,7 +80,8 @@ typedef struct TrackLayoutHeader
  *   address = firstLba + ordinal * sectorsPerTrack + position(idSector - firstSectorId)
  * @endcode
  * position(n) is n, or entry n of the mapping's skew table: soft-interleaved formats (Apple II DOS 3.3 and ProDOS,
- * CP/M) number the sectors of a track in an order that is not their ID order.
+ * CP/M) number the sectors of a track in an order that is not their ID order, and some formats leave gaps among their
+ * sector IDs.
  * In the User region the address is the LBA. In the Overflow region it is relative to the overflow area, and the
  * ordinary API reads it as LBA (user sectors + address).
  */
@@ -106,10 +107,15 @@ typedef struct TrackLayoutMapping
  * @struct TrackLayoutSkewTable
  * @brief Header of a sector skew table: the position in its track of each sector ID of a mapping. 8 bytes.
  *
- * Followed by `entries` uint16_t positions (entry n for sector ID firstSectorId + n), a permutation of
- * 0..entries-1, zero padded to a multiple of 4 entries. A mapping that uses a table has as many sectors per track as
- * the table has entries.
+ * Followed by `entries` uint16_t positions (entry n for sector ID firstSectorId + n), zero padded to a multiple of 4
+ * entries. An entry may be AARUF_FLOPPY_SKEW_NO_SECTOR, for a sector ID the format does not have (as IDs 1 to 4 and 9
+ * of five sectors): the other entries are a permutation of 0..positions-1. A mapping that uses a table has as many
+ * sectors per track as the table has positions, and covers the sector IDs of the entries that are not
+ * AARUF_FLOPPY_SKEW_NO_SECTOR.
  */
+/** Entry of a sector skew table for a sector ID the format does not have. */
+#define AARUF_FLOPPY_SKEW_NO_SECTOR 0xFFFF
+
 typedef struct TrackLayoutSkewTable
 {
     uint16_t entries;    ///< Number of positions.

@@ -198,14 +198,16 @@ static uint64_t tl_mapping_sectors(const TrackLayoutMapping *mapping)
  * Address a mapping gives to a sector, if it covers it. Only subtrack 0 is ever covered, and only when the ID's
  * cylinder and head are the physical ones, unless the mapping's flags say they are not checked: the caller checks.
  */
-bool track_layout_mapping_address(const TrackLayoutMapping *mapping, const uint16_t *skew, const uint32_t head,
-                                  const uint16_t track, const uint16_t id_sector, uint64_t *address)
+bool track_layout_mapping_address(const TrackLayoutMapping *mapping, const uint16_t *skew,
+                                  const uint16_t skew_entries, const uint32_t head, const uint16_t track,
+                                  const uint16_t id_sector, uint64_t *address)
 {
+    // Sector IDs a mapping covers: one per sector, or one per entry of its skew table, gaps included
+    const uint32_t ids = skew != NULL ? skew_entries : mapping->sectorsPerTrack;
+
     if(track < mapping->firstCylinder || track > mapping->lastCylinder) return false;
     if(head < mapping->firstHead || head > mapping->lastHead) return false;
-    if(id_sector < mapping->firstSectorId ||
-       (uint32_t)id_sector > (uint32_t)mapping->firstSectorId + mapping->sectorsPerTrack - 1)
-        return false;
+    if(id_sector < mapping->firstSectorId || (uint32_t)id_sector - mapping->firstSectorId >= ids) return false;
 
     const uint64_t cylinders = (uint64_t)mapping->lastCylinder - mapping->firstCylinder + 1;
     const uint64_t heads     = (uint64_t)mapping->lastHead - mapping->firstHead + 1;
@@ -226,9 +228,11 @@ bool track_layout_mapping_address(const TrackLayoutMapping *mapping, const uint1
             break;
     }
 
-    // A skew table gives the position in the track of each sector ID
+    // A skew table gives the position in the track of each sector ID, if the format has it
     const uint32_t index    = id_sector - mapping->firstSectorId;
     const uint32_t position = skew != NULL ? skew[index] : index;
+
+    if(position == AARUF_FLOPPY_SKEW_NO_SECTOR) return false;
 
     *address = mapping->firstLba + ordinal * mapping->sectorsPerTrack + position;
     return true;
@@ -238,8 +242,9 @@ bool track_layout_mapping_address(const TrackLayoutMapping *mapping, const uint1
  * Inverse of track_layout_mapping_address(): the physical track and the sector ID a mapping gives an address. False
  * if the address is outside the mapping.
  */
-bool track_layout_mapping_location(const TrackLayoutMapping *mapping, const uint16_t *skew, const uint64_t address,
-                                   uint32_t *head, uint16_t *track, uint16_t *id_sector)
+bool track_layout_mapping_location(const TrackLayoutMapping *mapping, const uint16_t *skew,
+                                   const uint16_t skew_entries, const uint64_t address, uint32_t *head,
+                                   uint16_t *track, uint16_t *id_sector)
 {
     if(address < mapping->firstLba || address >= mapping->firstLba + tl_mapping_sectors(mapping)) return false;
 
@@ -273,7 +278,7 @@ bool track_layout_mapping_location(const TrackLayoutMapping *mapping, const uint
     uint32_t       index    = position;
 
     if(skew != NULL)
-        for(uint32_t i = 0; i < mapping->sectorsPerTrack; i++)
+        for(uint32_t i = 0; i < skew_entries; i++)
             if(skew[i] == position)
             {
                 index = i;
@@ -284,12 +289,57 @@ bool track_layout_mapping_location(const TrackLayoutMapping *mapping, const uint
     return true;
 }
 
-/** Skew table of a mapping, NULL if it has none or the table is not set. */
-const uint16_t *track_layout_mapping_skew(const aaruformat_context *ctx, const TrackLayoutMapping *mapping)
+/** Skew table of a mapping and its number of entries, NULL if it has none or the table is not set. */
+const uint16_t *track_layout_mapping_skew(const aaruformat_context *ctx, const TrackLayoutMapping *mapping,
+                                          uint16_t *entries)
 {
+    *entries = 0;
+
     if(mapping->skewTable == 0) return NULL;
 
+    *entries = ctx->floppy_skew_entries[mapping->skewTable - 1];
     return ctx->floppy_skew_tables[mapping->skewTable - 1];
+}
+
+/** Positions of a skew table: its entries that are not AARUF_FLOPPY_SKEW_NO_SECTOR. */
+static uint32_t tl_skew_positions(const uint16_t *table, const uint16_t entries)
+{
+    uint32_t positions = 0;
+
+    for(uint32_t i = 0; table != NULL && i < entries; i++)
+        if(table[i] != AARUF_FLOPPY_SKEW_NO_SECTOR) positions++;
+
+    return positions;
+}
+
+/**
+ * True if a skew table is valid: at least one position, and its positions (the entries that are not
+ * AARUF_FLOPPY_SKEW_NO_SECTOR) a permutation of 0..positions-1.
+ */
+static bool tl_valid_skew_table(const uint16_t *table, const uint16_t entries)
+{
+    const uint32_t positions = tl_skew_positions(table, entries);
+
+    if(positions == 0) return false;
+
+    uint8_t *seen = calloc(positions, 1);
+
+    if(seen == NULL) return false;
+
+    bool valid = true;
+
+    for(uint32_t i = 0; i < entries && valid; i++)
+    {
+        if(table[i] == AARUF_FLOPPY_SKEW_NO_SECTOR) continue;
+
+        if(table[i] >= positions || seen[table[i]])
+            valid = false;
+        else
+            seen[table[i]] = 1;
+    }
+
+    free(seen);
+    return valid;
 }
 
 /** Checks one mapping on its own (rule 2 of the mapping validation). */
@@ -324,8 +374,9 @@ static bool tl_ranges_overlap(const uint32_t first_a, const uint32_t last_a, con
  * Validates a set of mappings (rules 1 to 6 of the mapping validation) and computes the user and overflow sizes it
  * needs: the end of the User run (0 if there is none) and the end of the Overflow run.
  */
-static bool tl_validate_mappings(const TrackLayoutMapping *mappings, const size_t count, const uint16_t *skew_entries,
-                                 uint64_t *user_end, uint64_t *overflow_end, bool *has_user)
+static bool tl_validate_mappings(const TrackLayoutMapping *mappings, const size_t count,
+                                 uint16_t *const *skew_tables, const uint16_t *skew_entries, uint64_t *user_end,
+                                 uint64_t *overflow_end, bool *has_user)
 {
     *user_end     = 0;
     *overflow_end = 0;
@@ -337,9 +388,16 @@ static bool tl_validate_mappings(const TrackLayoutMapping *mappings, const size_
     {
         if(!tl_mapping_well_formed(&mappings[i])) return false;
 
-        // A skew table must exist and have a position for every sector ID of the mapping
-        if(mappings[i].skewTable != 0 && skew_entries[mappings[i].skewTable - 1] != mappings[i].sectorsPerTrack)
-            return false;
+        // A skew table must exist, have a position for every sector of the mapping, and its last ID fit in 16 bits
+        if(mappings[i].skewTable != 0)
+        {
+            const uint16_t entries = skew_entries[mappings[i].skewTable - 1];
+
+            if(tl_skew_positions(skew_tables[mappings[i].skewTable - 1], entries) != mappings[i].sectorsPerTrack)
+                return false;
+
+            if((uint32_t)mappings[i].firstSectorId + entries - 1 > 0xFFFF) return false;
+        }
 
         // No (track, head, R) covered twice, whatever the regions
         for(size_t j = 0; j < i; j++)
@@ -347,10 +405,14 @@ static bool tl_validate_mappings(const TrackLayoutMapping *mappings, const size_
             const TrackLayoutMapping *a = &mappings[i];
             const TrackLayoutMapping *b = &mappings[j];
 
+            // The sector IDs a mapping spans: its skew table's entries, gaps included
+            const uint32_t ids_a = a->skewTable != 0 ? skew_entries[a->skewTable - 1] : a->sectorsPerTrack;
+            const uint32_t ids_b = b->skewTable != 0 ? skew_entries[b->skewTable - 1] : b->sectorsPerTrack;
+
             if(tl_ranges_overlap(a->firstCylinder, a->lastCylinder, b->firstCylinder, b->lastCylinder) &&
                tl_ranges_overlap(a->firstHead, a->lastHead, b->firstHead, b->lastHead) &&
-               tl_ranges_overlap(a->firstSectorId, (uint32_t)a->firstSectorId + a->sectorsPerTrack - 1,
-                                 b->firstSectorId, (uint32_t)b->firstSectorId + b->sectorsPerTrack - 1))
+               tl_ranges_overlap(a->firstSectorId, (uint32_t)a->firstSectorId + ids_a - 1, b->firstSectorId,
+                                 (uint32_t)b->firstSectorId + ids_b - 1))
                 return false;
         }
     }
@@ -463,7 +525,8 @@ AARU_EXPORT int32_t AARU_CALL aaruf_set_floppy_mappings(void *context, const Tra
     uint64_t overflow_end = 0;
     bool     has_user     = false;
 
-    if(!tl_validate_mappings(mappings, count, ctx->floppy_skew_entries, &user_end, &overflow_end, &has_user))
+    if(!tl_validate_mappings(mappings, count, ctx->floppy_skew_tables, ctx->floppy_skew_entries, &user_end,
+                             &overflow_end, &has_user))
     {
         FATAL("Invalid floppy address mappings");
         TRACE("Exiting aaruf_set_floppy_mappings() = AARUF_ERROR_INVALID_FLOPPY_MAPPING");
@@ -563,8 +626,10 @@ AARU_EXPORT int32_t AARU_CALL aaruf_get_floppy_mappings(const void *context, Tra
  *
  * Entry n is the position in its track of sector ID firstSectorId + n of the mappings that use the table
  * (TrackLayoutMapping.skewTable), so their addresses follow that order instead of the IDs': Apple II DOS 3.3 and
- * ProDOS, or CP/M, number the sectors of a track this way. The entries must be a permutation of 0..count-1, and a
- * mapping that uses the table must have count sectors per track. Like the mappings, tables can only be set before any
+ * ProDOS, or CP/M, number the sectors of a track this way. An entry may be AARUF_FLOPPY_SKEW_NO_SECTOR for a sector ID
+ * the format does not have, as formats that leave gaps among their IDs; the other entries, the table's positions,
+ * must be a permutation of 0..positions-1, and a mapping that uses the table must have as many sectors per track as
+ * the table has positions. Like the mappings, tables can only be set before any
  * sector is written, and setting the same table again is accepted at any time. Set the tables before the mappings that
  * use them.
  *
@@ -591,24 +656,7 @@ AARU_EXPORT int32_t AARU_CALL aaruf_set_floppy_skew_table(void *context, const u
        memcmp(ctx->floppy_skew_tables[table - 1], entries, count * sizeof(uint16_t)) == 0)
         return AARUF_STATUS_OK;
 
-    // A permutation of 0..count-1
-    uint8_t *seen = calloc(count, 1);
-
-    if(seen == NULL) return AARUF_ERROR_NOT_ENOUGH_MEMORY;
-
-    bool valid = true;
-
-    for(size_t i = 0; i < count && valid; i++)
-    {
-        if(entries[i] >= count || seen[entries[i]])
-            valid = false;
-        else
-            seen[entries[i]] = 1;
-    }
-
-    free(seen);
-
-    if(!valid || !tl_nothing_written(ctx))
+    if(!tl_valid_skew_table(entries, (uint16_t)count) || !tl_nothing_written(ctx))
     {
         FATAL("Invalid floppy skew table, or sectors were already written");
         return AARUF_ERROR_INVALID_FLOPPY_MAPPING;
@@ -701,8 +749,10 @@ static bool tl_canonical_address(const aaruformat_context *ctx, const uint32_t h
         if(!(mapping->flags & kFloppyMappingAnyIdCylinder) && sector->idCylinder != track) continue;
         if(!(mapping->flags & kFloppyMappingAnyIdHead) && sector->idHead != head) continue;
 
-        if(!track_layout_mapping_address(mapping, track_layout_mapping_skew(ctx, mapping), head, track,
-                                         sector->idSector, &relative))
+        uint16_t        entries;
+        const uint16_t *skew = track_layout_mapping_skew(ctx, mapping, &entries);
+
+        if(!track_layout_mapping_address(mapping, skew, entries, head, track, sector->idSector, &relative))
             continue;
 
         *address = mapping->region == kFloppyMappingRegionOverflow ? ctx->image_info.Sectors + relative : relative;
@@ -1357,8 +1407,10 @@ void track_layout_note_lba_write(aaruformat_context *ctx, const uint64_t sector_
         uint16_t                  id_sector;
 
         if((mapping->region == kFloppyMappingRegionOverflow) != overflow) continue;
-        if(!track_layout_mapping_location(mapping, track_layout_mapping_skew(ctx, mapping), relative, &head, &track,
-                                          &id_sector))
+        uint16_t        entries;
+        const uint16_t *skew = track_layout_mapping_skew(ctx, mapping, &entries);
+
+        if(!track_layout_mapping_location(mapping, skew, entries, relative, &head, &track, &id_sector))
             continue;
 
         const uint64_t         index = tl_index_of_address(ctx, sector_address);
@@ -2302,14 +2354,8 @@ static int32_t tl_parse_block(const aaruformat_context *ctx, const uint8_t *raw,
         loaded->skew_entries[i] = table.entries;
         skew_offset += padded;
 
-        // A permutation of 0..entries-1
-        for(uint32_t e = 0; e < table.entries && res == AARUF_STATUS_OK; e++)
-        {
-            if(loaded->skew_tables[i][e] >= table.entries) res = AARUF_ERROR_CANNOT_READ_BLOCK;
-
-            for(uint32_t f = 0; f < e && res == AARUF_STATUS_OK; f++)
-                if(loaded->skew_tables[i][f] == loaded->skew_tables[i][e]) res = AARUF_ERROR_CANNOT_READ_BLOCK;
-        }
+        // Its positions a permutation of 0..positions-1
+        if(!tl_valid_skew_table(loaded->skew_tables[i], table.entries)) res = AARUF_ERROR_CANNOT_READ_BLOCK;
     }
 
     if(res == AARUF_STATUS_OK && skew_offset != header.length) res = AARUF_ERROR_CANNOT_READ_BLOCK;
@@ -2329,7 +2375,8 @@ static int32_t tl_parse_block(const aaruformat_context *ctx, const uint8_t *raw,
             memcpy(loaded->mappings, payload, mappings_size);
             loaded->mapping_count = header.mappings;
 
-            if(!tl_validate_mappings(loaded->mappings, header.mappings, loaded->skew_entries, &user_end,
+            if(!tl_validate_mappings(loaded->mappings, header.mappings, loaded->skew_tables, loaded->skew_entries,
+                                     &user_end,
                                      &loaded->mapped_overflow, &has_user))
                 res = AARUF_ERROR_CANNOT_READ_BLOCK;
         }

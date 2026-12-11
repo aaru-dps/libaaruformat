@@ -133,11 +133,12 @@ int32_t write_track_layout(aaruformat_context *ctx);
 void    process_track_layout(aaruformat_context *ctx, const IndexEntry *entry);
 int32_t verify_track_layout(aaruformat_context *ctx, uint64_t offset);
 void track_layout_note_lba_write(aaruformat_context *ctx, uint64_t sector_address);
-bool track_layout_mapping_address(const TrackLayoutMapping *mapping, const uint16_t *skew, uint32_t head,
-                                  uint16_t track, uint16_t id_sector, uint64_t *address);
-bool track_layout_mapping_location(const TrackLayoutMapping *mapping, const uint16_t *skew, uint64_t address,
-                                   uint32_t *head, uint16_t *track, uint16_t *id_sector);
-const uint16_t *track_layout_mapping_skew(const aaruformat_context *ctx, const TrackLayoutMapping *mapping);
+bool track_layout_mapping_address(const TrackLayoutMapping *mapping, const uint16_t *skew, uint16_t skew_entries,
+                                  uint32_t head, uint16_t track, uint16_t id_sector, uint64_t *address);
+bool track_layout_mapping_location(const TrackLayoutMapping *mapping, const uint16_t *skew, uint16_t skew_entries,
+                                   uint64_t address, uint32_t *head, uint16_t *track, uint16_t *id_sector);
+const uint16_t *track_layout_mapping_skew(const aaruformat_context *ctx, const TrackLayoutMapping *mapping,
+                                          uint16_t *entries);
 
 /** Widest floppy tag record: a 16-bit length and a tag of up to 65535 bytes. */
 #define FLOPPY_TAG_MAX_RECORD (UINT16_MAX + 2U)

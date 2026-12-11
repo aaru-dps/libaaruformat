@@ -1069,3 +1069,82 @@ TEST_F(TrackLayoutFixture, MappingFlagsSkipIdChecks)
     EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
     remove(kFilename);
 }
+
+/// Some formats leave gaps among their sector IDs, as IDs 1 to 4 and 9: a skew table with holes maps them.
+TEST_F(TrackLayoutFixture, SkewTableWithHoles)
+{
+    const char     *kFilename = "test_track_layout_skew_holes.aif";
+    const uint16_t  kHole     = AARUF_FLOPPY_SKEW_NO_SECTOR;
+    void           *ctx       = aaruf_create(kFilename, DOS_525_DS_DD_9, 1024, 10, 0, 0, kOptions,
+                                             reinterpret_cast<const uint8_t *>("gtest"), 5, 0, 0, false);
+    ASSERT_NE(ctx, nullptr);
+
+    const uint16_t holes[9]       = {0, 1, 2, 3, kHole, kHole, kHole, kHole, 4};
+    const uint16_t only_holes[2]  = {kHole, kHole};
+    const uint16_t out_of_range[3] = {0, 2, kHole};
+
+    EXPECT_EQ(aaruf_set_floppy_skew_table(ctx, 1, only_holes, 2), AARUF_ERROR_INVALID_FLOPPY_MAPPING);
+    EXPECT_EQ(aaruf_set_floppy_skew_table(ctx, 1, out_of_range, 3), AARUF_ERROR_INVALID_FLOPPY_MAPPING);
+    ASSERT_EQ(aaruf_set_floppy_skew_table(ctx, 1, holes, 9), AARUF_STATUS_OK);
+
+    TrackLayoutMapping mapping = Mapping(0, kFloppyMappingRegionUser, 0, 1, 0, 0, 9, 1, 1024, 3);
+    mapping.skewTable          = 1;
+    EXPECT_EQ(aaruf_set_floppy_mappings(ctx, &mapping, 1), AARUF_ERROR_INVALID_FLOPPY_MAPPING)
+        << "as many sectors as entries, not positions";
+    mapping.sectorsPerTrack = 5;
+    ASSERT_EQ(aaruf_set_floppy_mappings(ctx, &mapping, 1), AARUF_STATUS_OK);
+
+    // Track 0: the five sectors, and a sector 5 the format does not have
+    const uint16_t                ids[6] = {1, 2, 3, 4, 9, 5};
+    std::vector<FloppySectorInfo> sectors;
+    std::vector<uint8_t>          data;
+    for(const uint16_t id : ids)
+    {
+        const auto bytes = Pattern(1024, static_cast<uint8_t>(id));
+        sectors.push_back(Sector(0, 0, id, 3, 0, SectorStatusDumped, static_cast<uint32_t>(data.size()), 1024));
+        data.insert(data.end(), bytes.begin(), bytes.end());
+    }
+
+    const FloppyTrackInfo info = Track(0, 0);
+    ASSERT_EQ(aaruf_write_floppy_track(ctx, &info, sectors.data(), sectors.size(), data.data(), data.size()),
+              AARUF_STATUS_OK);
+
+    // Position 4 of track 1 is sector ID 9
+    const auto by_address = Pattern(1024, 0xEE);
+    ASSERT_EQ(aaruf_write_sector(ctx, 5 + 4, false, by_address.data(), SectorStatusDumped, 1024), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+    EXPECT_EQ(aaruf_verify_image(ctx), AARUF_STATUS_OK);
+
+    const auto layout = Layout(ctx, 0, 0, nullptr);
+    ASSERT_EQ(layout.size(), 6u);
+
+    for(size_t i = 0; i < 5; i++)
+    {
+        EXPECT_EQ(layout[i].addressKind, kFloppyAddressUser) << i;
+        EXPECT_EQ(layout[i].sectorAddress, i) << i;
+
+        std::vector<uint8_t> sector(1024);
+        uint32_t             length = 1024;
+        uint8_t              status = 0;
+        ASSERT_EQ(aaruf_read_sector(ctx, i, false, sector.data(), &length, &status), AARUF_STATUS_OK);
+        EXPECT_EQ(sector, Pattern(1024, static_cast<uint8_t>(ids[i]))) << i;
+    }
+
+    EXPECT_EQ(layout[5].addressKind, kFloppyAddressOverflow) << "sector 5 is a hole";
+
+    const auto generated = Layout(ctx, 0, 1, nullptr);
+    ASSERT_EQ(generated.size(), 1u);
+    EXPECT_EQ(generated[0].idSector, 9);
+
+    uint16_t table[9];
+    size_t   count = 9;
+    ASSERT_EQ(aaruf_get_floppy_skew_table(ctx, 1, table, &count), AARUF_STATUS_OK);
+    ASSERT_EQ(count, 9u);
+    EXPECT_EQ(memcmp(table, holes, sizeof(holes)), 0);
+
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}
