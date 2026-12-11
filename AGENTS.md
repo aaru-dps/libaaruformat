@@ -54,6 +54,7 @@ libaaruformat/
 │   ├── erasure.c      # Erasure coding read/write integration
 │   ├── twin.c         # Twin sectors (several physical sectors per address, TWTB)
 │   ├── floppy_tags.c  # Floppy sector tags (address/data marks, checksums, Amiga labels, weak masks…)
+│   ├── track_layout.c # Floppy track layout (TKLY): physical tracks, sectors in physical order, address mappings
 │   ├── open.c         # Image opening (V1/V2, backup header recovery)
 │   ├── close.c        # Image closing and resource cleanup
 │   ├── close_write.c  # Write finalization (DDT, metadata, index serialization)
@@ -190,6 +191,16 @@ component (user data pointer, CD prefix/suffix DDT-style values sharing the aren
 fields/Apple tags). `src/twin.c` runs the normal long/tag functions with the twin's components swapped into the
 per-sector slots, plus `ctx->twin_write_*` / `ctx->twin_read_*` data overrides honoured by `aaruf_write_sector()` and
 `aaruf_read_sector()`. Sets `AARU_FEATURE_ROCOMPAT_TWIN_SECTORS`.
+
+### Floppy Track Layout
+Physical floppy tracks over the linear DDT, in `src/track_layout.c` and the `TKLY` block. Every track lists its
+sectors in physical order with their ID fields as recorded and flags. Address mappings (`aaruf_set_floppy_mappings`,
+validated as a whole, settable only before the first write) give sectors fixed addresses among the user sectors or in
+the overflow area; repeated IDs are twins; anything else takes the next loose overflow address, and the single-level
+DDT grows to hold it (`ddt_resize_v2`). Track writes go through the ordinary sector and twin functions; sectors
+written by address that a mapping covers get generated records (`LogicalOrder`). The block is written at close only,
+like `TWTB`, and sets `AARU_FEATURE_ROCOMPAT_TRACK_LAYOUT`. The public structures are naturally aligned and checked
+for size when building, as Aaru passes them to the library as they are.
 
 ## Testing
 

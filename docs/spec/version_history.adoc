@@ -138,4 +138,10 @@ An image has user data, flux data, or both: the deduplication table of type `Use
 | Draft
 | Natalia Portillo
 | Define the floppy sector tags: address marks, data marks, data checksums, Amiga sector labels, Apple II volume numbers, Commodore disk IDs and weak bit masks.
+
+| 11 December 2026
+| 2.0dk
+| Draft
+| Natalia Portillo
+| Define the floppy track layout block, its address mappings and the floppy encodings.
 |===
