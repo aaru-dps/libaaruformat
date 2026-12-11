@@ -1408,6 +1408,29 @@ AARU_EXPORT int32_t AARU_CALL aaruf_read_track_sector(void *context, uint8_t *da
 }
 
 /**
+ * Answers a size query of aaruf_read_sector_long() (a NULL or too small buffer) as aaruf_read_sector() would: a sector
+ * that cannot be read (not dumped, or an error) returns that, with its status; any other returns
+ * AARUF_ERROR_BUFFER_TOO_SMALL with the long length and its status.
+ */
+static int32_t long_sector_size_query(void *context, const uint64_t sector_address, const bool negative,
+                                      uint32_t *length, uint8_t *sector_status, const uint32_t long_length)
+{
+    uint32_t      bare_length = 0;
+    const int32_t res = aaruf_read_sector(context, sector_address, negative, NULL, &bare_length, sector_status);
+
+    if(res != AARUF_ERROR_BUFFER_TOO_SMALL && res != AARUF_STATUS_OK)
+    {
+        *length = bare_length;
+        TRACE("Exiting aaruf_read_sector_long() = %d (size query)", res);
+        return res;
+    }
+
+    *length = long_length;
+    TRACE("Exiting aaruf_read_sector_long() = AARUF_ERROR_BUFFER_TOO_SMALL (size query, %u bytes)", long_length);
+    return AARUF_ERROR_BUFFER_TOO_SMALL;
+}
+
+/**
  * @brief Reads a complete sector with all metadata from the AaruFormat image.
  *
  * Reads the complete sector data including user data, ECC/EDC, subchannel data,
@@ -1604,13 +1627,7 @@ AARU_EXPORT int32_t AARU_CALL aaruf_read_sector_long(void *context, const uint64
                     return aaruf_read_sector(context, sector_address, negative, data, length, sector_status);
 
                 if(*length < 2064 || data == NULL)
-                {
-                    *length = 2064;
-                    FATAL("Buffer too small for sector, required %u bytes", *length);
-
-                    TRACE("Exiting aaruf_read_sector_long() = AARUF_ERROR_BUFFER_TOO_SMALL");
-                    return AARUF_ERROR_BUFFER_TOO_SMALL;
-                }
+                    return long_sector_size_query(context, sector_address, negative, length, sector_status, 2064);
 
                 bare_length  = 0;
                 query_status = aaruf_read_sector(context, sector_address, negative, NULL, &bare_length, sector_status);
@@ -1670,13 +1687,7 @@ AARU_EXPORT int32_t AARU_CALL aaruf_read_sector_long(void *context, const uint64
                     return aaruf_read_sector(context, sector_address, negative, data, length, sector_status);
 
                 if(*length < 2064 || data == NULL)
-                {
-                    *length = 2064;
-                    FATAL("Buffer too small for sector, required %u bytes", *length);
-
-                    TRACE("Exiting aaruf_read_sector_long() = AARUF_ERROR_BUFFER_TOO_SMALL");
-                    return AARUF_ERROR_BUFFER_TOO_SMALL;
-                }
+                    return long_sector_size_query(context, sector_address, negative, length, sector_status, 2064);
 
                 bare_length  = 0;
                 query_status = aaruf_read_sector(context, sector_address, negative, NULL, &bare_length, sector_status);
@@ -1738,13 +1749,7 @@ AARU_EXPORT int32_t AARU_CALL aaruf_read_sector_long(void *context, const uint64
                 if(ctx->sector_edc == NULL) return aaruf_read_sector(context, sector_address, negative, data, length, sector_status);
 
                 if(*length < 2052 || data == NULL)
-                {
-                    *length = 2052;
-                    FATAL("Buffer too small for sector, required %u bytes", *length);
-
-                    TRACE("Exiting aaruf_read_sector_long() = AARUF_ERROR_BUFFER_TOO_SMALL");
-                    return AARUF_ERROR_BUFFER_TOO_SMALL;
-                }
+                    return long_sector_size_query(context, sector_address, negative, length, sector_status, 2052);
 
                 bare_length  = 0;
                 query_status = aaruf_read_sector(context, sector_address, negative, NULL, &bare_length, sector_status);
@@ -1794,13 +1799,7 @@ AARU_EXPORT int32_t AARU_CALL aaruf_read_sector_long(void *context, const uint64
             }
 
             if(*length < 2352 || data == NULL)
-            {
-                *length = 2352;
-                FATAL("Buffer too small for sector, required %u bytes", *length);
-
-                TRACE("Exiting aaruf_read_sector_long() = AARUF_ERROR_BUFFER_TOO_SMALL");
-                return AARUF_ERROR_BUFFER_TOO_SMALL;
-            }
+                return long_sector_size_query(context, sector_address, negative, length, sector_status, 2352);
 
             if((ctx->sector_suffix == NULL || ctx->sector_prefix == NULL) &&
                (ctx->sector_suffix_ddt == NULL || ctx->sector_prefix_ddt == NULL) &&
@@ -2182,13 +2181,8 @@ AARU_EXPORT int32_t AARU_CALL aaruf_read_sector_long(void *context, const uint64
                     bare_length = 512;
 
                     if(*length < tag_length + bare_length || data == NULL)
-                    {
-                        *length = tag_length + bare_length;
-                        FATAL("Buffer too small for sector, required %u bytes", *length);
-
-                        TRACE("Exiting aaruf_read_sector_long() = AARUF_ERROR_BUFFER_TOO_SMALL");
-                        return AARUF_ERROR_BUFFER_TOO_SMALL;
-                    }
+                        return long_sector_size_query(context, sector_address, negative, length, sector_status,
+                                                      tag_length + bare_length);
 
                     TRACE("Allocating memory for bare data of size %u bytes", bare_length);
                     bare_data = malloc(bare_length);

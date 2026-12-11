@@ -467,3 +467,62 @@ TEST_F(SectorTagsFixture, CdMode2Subheader)
     EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
     remove(kFilename);
 }
+
+/// Asking a long sector's length gives its status, and a sector not dumped answers as such, as plain reads do.
+TEST_F(SectorTagsFixture, LongSizeQueryStatus)
+{
+    struct Case
+    {
+        const char *filename;
+        uint32_t    media_type;
+        uint32_t    sector_size;
+        uint32_t    long_size;
+    };
+
+    for(const Case &test : {Case{"test_sector_tags_long_query_apple.aif", AppleSonySS, 512, 524},
+                            Case{"test_sector_tags_long_query_dvd.aif", DVDROM, 2048, 2064}})
+    {
+        void *ctx = aaruf_create(test.filename, test.media_type, test.sector_size, 4, 0, 0,
+                                 "deduplicate=false;compress=false", reinterpret_cast<const uint8_t *>("gtest"), 5,
+                                 0, 0, false);
+        ASSERT_NE(ctx, nullptr) << test.filename;
+
+        std::vector<uint8_t> sector(test.long_size);
+        for(size_t b = 0; b < sector.size(); b++) sector[b] = static_cast<uint8_t>(b);
+
+        ASSERT_EQ(aaruf_write_sector_long(ctx, 0, false, sector.data(), SectorStatusDumped, test.long_size),
+                  AARUF_STATUS_OK)
+            << test.filename;
+        ASSERT_EQ(aaruf_write_sector_long(ctx, 1, false, sector.data(), SectorStatusErrored, test.long_size),
+                  AARUF_STATUS_OK)
+            << test.filename;
+        ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK) << test.filename;
+
+        ctx = aaruf_open(test.filename, false, nullptr);
+        ASSERT_NE(ctx, nullptr) << test.filename;
+
+        uint32_t length = 0;
+        uint8_t  status = 0xFF;
+        EXPECT_EQ(aaruf_read_sector_long(ctx, 0, false, nullptr, &length, &status), AARUF_ERROR_BUFFER_TOO_SMALL)
+            << test.filename;
+        EXPECT_EQ(length, test.long_size) << test.filename;
+        EXPECT_EQ(status, SectorStatusDumped) << test.filename;
+
+        length = 0;
+        status = 0xFF;
+        EXPECT_EQ(aaruf_read_sector_long(ctx, 1, false, nullptr, &length, &status), AARUF_ERROR_BUFFER_TOO_SMALL)
+            << test.filename;
+        EXPECT_EQ(status, SectorStatusErrored) << test.filename;
+
+        // Sector 2 was never written
+        length = 0;
+        status = 0xFF;
+        EXPECT_EQ(aaruf_read_sector_long(ctx, 2, false, nullptr, &length, &status), AARUF_STATUS_SECTOR_NOT_DUMPED)
+            << test.filename;
+        EXPECT_EQ(status, SectorStatusNotDumped) << test.filename;
+
+        EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK) << test.filename;
+        remove(test.filename);
+    }
+}
+
