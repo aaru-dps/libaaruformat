@@ -146,6 +146,7 @@ AARU_EXPORT int AARU_CALL aaruf_close(void *context)
     ctx->sector_suffix_corrected = NULL;
     free(ctx->sector_subchannel);
     ctx->sector_subchannel = NULL;
+    free_floppy_tags(ctx);
     free(ctx->mode2_subheaders);
     ctx->mode2_subheaders = NULL;
 

@@ -1793,6 +1793,115 @@ static void write_sector_subchannel(aaruformat_context *ctx)
     if(owns_buffer) free(buffer);
 }
 
+/**
+ * @brief Writes the floppy tags, one data block per kind of tag present.
+ *
+ * One record per user and overflow sector: the tag itself for fixed-size kinds, or a little-endian 16-bit length and
+ * the tag, zero padded, for kinds of variable length. The block's sectorSize is the record width. Each block is
+ * compressed like the Apple tags block and replaces any earlier block of its data type in the index.
+ *
+ * @param ctx Image context being finalized.
+ */
+static void write_floppy_tag_blocks(aaruformat_context *ctx)
+{
+    for(int kind = 0; kind < FLOPPY_TAG_KINDS; kind++)
+    {
+        if(ctx->floppy_tags[kind] == NULL || ctx->floppy_tag_width[kind] == 0) continue;
+
+        aaruf_fseek(ctx->imageStream, 0, SEEK_END);
+        aaru_off_t     block_position = aaruf_ftell(ctx->imageStream);
+        const uint64_t alignment_mask = (1ULL << ctx->user_data_ddt_header.blockAlignmentShift) - 1;
+        if(block_position & alignment_mask)
+        {
+            const uint64_t aligned_position = block_position + alignment_mask & ~alignment_mask;
+            aaruf_fseek(ctx->imageStream, aligned_position, SEEK_SET);
+            block_position = aligned_position;
+        }
+
+        const uint8_t *records = ctx->floppy_tags[kind];
+        BlockHeader    block   = {0};
+        block.identifier       = DataBlock;
+        block.type             = floppy_tag_data_type(kind);
+        block.compression      = kCompressionNone;
+        block.sectorSize       = ctx->floppy_tag_width[kind];
+        block.length           = (uint32_t)(floppy_tag_records(ctx) * ctx->floppy_tag_width[kind]);
+        block.cmpLength        = block.length;
+
+        TRACE("Writing floppy tag block of data type %u at position %ld", block.type, block_position);
+
+        const uint8_t *buffer                                  = records;
+        uint8_t       *compressed                              = NULL;
+        uint8_t        lzma_properties[LZMA_PROPERTIES_LENGTH] = {0};
+
+        if(ctx->compression_enabled && block.length > 0) compressed = malloc(block.length);
+
+        if(compressed != NULL)
+        {
+            size_t dst_size;
+
+            if(ctx->use_zstd)
+            {
+                dst_size = aaruf_zstd_encode_buffer(compressed, block.length, records, block.length, ctx->zstd_level,
+                                                     ctx->num_threads);
+                if(dst_size == 0) dst_size = block.length;
+            }
+            else
+            {
+                dst_size          = block.length;
+                size_t props_size = LZMA_PROPERTIES_LENGTH;
+
+                aaruf_lzma_encode_buffer(compressed, &dst_size, records, block.length, lzma_properties, &props_size,
+                                         9, ctx->lzma_dict_size, 4, 0, 2, 273, LZMA_THREADS(ctx));
+            }
+
+            if(dst_size < block.length)
+            {
+                block.compression = ctx->use_zstd ? kCompressionZstd : kCompressionLzma;
+                block.cmpLength   = (uint32_t)dst_size;
+                buffer            = compressed;
+            }
+        }
+
+        block.crc64 = aaruf_crc64_data(records, block.length);
+        if(block.compression == kCompressionNone)
+            block.cmpCrc64 = block.crc64;
+        else
+        {
+            block.cmpCrc64 = aaruf_crc64_data(buffer, block.cmpLength);
+            if(ctx->use_zstd) ctx->has_zstd_blocks = true;
+        }
+
+        const size_t length_to_write = block.cmpLength;
+        const bool   has_lzma_props  = block.compression == kCompressionLzma;
+        if(has_lzma_props) block.cmpLength += LZMA_PROPERTIES_LENGTH;
+
+        if(fwrite(&block, sizeof(BlockHeader), 1, ctx->imageStream) == 1 &&
+           (!has_lzma_props || fwrite(lzma_properties, LZMA_PROPERTIES_LENGTH, 1, ctx->imageStream) == 1) &&
+           (length_to_write == 0 || fwrite(buffer, length_to_write, 1, ctx->imageStream) == 1))
+        {
+            // Replace any earlier block of this data type in the index
+            for(int k = utarray_len(ctx->index_entries) - 1; k >= 0; k--)
+            {
+                const IndexEntry *entry = (IndexEntry *)utarray_eltptr(ctx->index_entries, k);
+                if(entry && entry->blockType == DataBlock && entry->dataType == block.type)
+                    utarray_erase(ctx->index_entries, k, 1);
+            }
+
+            IndexEntry index_entry;
+            index_entry.blockType = DataBlock;
+            index_entry.dataType  = block.type;
+            index_entry.offset    = block_position;
+            utarray_push_back(ctx->index_entries, &index_entry);
+            ctx->dirty_index_block = true;
+            TRACE("Added floppy tag block index entry at offset %" PRIu64, block_position);
+        }
+
+        free(compressed);
+    }
+
+    ctx->dirty_floppy_tags = false;
+}
+
 /** True for the media types whose long sectors carry a Blu-ray EDC (see aaruf_write_sector_long()). */
 bool is_bluray_media(const uint32_t media_type)
 {
@@ -5584,6 +5693,8 @@ int32_t aaruf_finalize_write(aaruformat_context *ctx)
 
     // Write sector subchannel data block
     if(ctx->dirty_sector_subchannel_block) write_sector_subchannel(ctx);
+
+    if(ctx->dirty_floppy_tags) write_floppy_tag_blocks(ctx);
 
     // Write DVD long sector data blocks
     if(ctx->dirty_dvd_long_sector_blocks) write_dvd_long_sector_blocks(ctx);

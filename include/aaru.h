@@ -970,7 +970,7 @@ typedef enum
     kSectorTagCdTrackText          = 10,  ///< Track text (CD-Text fragment, 13 bytes)
     kSectorTagCdTrackFlags         = 11,  ///< Track flags (audio/data, copy permitted, pre-emphasis)
     kSectorTagDvdCmi               = 12,  ///< DVD Copyright Management Information (CSS)
-    kSectorTagFloppyAddressMark    = 13,  ///< Raw address mark & sync preamble (format dependent)
+    kSectorTagFloppyAddressMark    = 13,  ///< Floppy address mark (ID field) as recorded, variable length
     kSectorTagDvdTitleKey          = 14,  ///< DVD sector title key, 5 bytes
     kSectorTagDvdTitleKeyDecrypted = 15,  ///< Decrypted DVD sector title key, 5 bytes
     kSectorTagDvdSectorInformation = 16,  ///< DVD sector information, 1 bytes
@@ -981,7 +981,13 @@ typedef enum
     kSectorTagPriamDataTower       = 21,  ///< Priam DataTower sector tags, 24 bytes
     kSectorTagBdSectorEdc          = 22,  ///< Blu-ray sector EDC, 4 bytes
     kSectorTagAppleWidget          = 23,  ///< Apple's Widget sector headers, 20 bytes
-    MaxSectorTag                   = kSectorTagAppleWidget
+    kSectorTagFloppyDataMark       = 24,  ///< Floppy data address mark as recorded (sync and mark), variable length
+    kSectorTagFloppyDataChecksum   = 25,  ///< Floppy data field CRC or checksum as recorded, variable length
+    kSectorTagAmigaSectorLabel     = 26,  ///< Amiga sector label (OS recovery information), 16 bytes
+    kSectorTagAppleIIVolume        = 27,  ///< Apple II DOS volume number of the address field, 1 byte
+    kSectorTagCommodoreDiskId      = 28,  ///< Commodore disk ID of the sector header, 2 bytes
+    kSectorTagFloppyWeakMask       = 29,  ///< Floppy weak bits: one bit per data bit, set where it is unstable
+    MaxSectorTag                   = kSectorTagFloppyWeakMask
 } SectorTagType;
 
 /** @} */ /* end of SectorTags group */

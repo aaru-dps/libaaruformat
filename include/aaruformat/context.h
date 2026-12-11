@@ -146,6 +146,9 @@ typedef struct TapeDdtHashEntry
     UT_hash_handle hh;     ///< UTHASH handle
 } TapeDdtHashEntry;
 
+/** Number of kinds of floppy sector tags (see floppy_tags.c). */
+#define FLOPPY_TAG_KINDS 7
+
 /** Internal identifiers of the components a twin instance can carry (bit positions in TwinInstance.present). */
 typedef enum
 {
@@ -160,7 +163,8 @@ typedef enum
     kTwinCompSectorEdc  = 8,   ///< DVD or Blu-ray sector EDC (4 bytes).
     kTwinCompTitleKey   = 9,   ///< DVD decrypted title key (5 bytes).
     kTwinCompTag        = 10,  ///< Apple / Priam block tag (12, 20 or 24 bytes depending on media).
-    kTwinCompCount      = 11
+    kTwinCompFloppyTag  = 11,  ///< First floppy tag: kTwinCompFloppyTag + kind (see floppy_tags.c).
+    kTwinCompCount      = kTwinCompFloppyTag + FLOPPY_TAG_KINDS
 } TwinComponentId;
 
 /** \struct TwinInstance
@@ -180,6 +184,8 @@ typedef struct TwinInstance
     uint8_t  sector_edc[4];   ///< DVD / Blu-ray sector EDC.
     uint8_t  title_key[5];    ///< DVD decrypted title key.
     uint8_t  tag[24];         ///< Apple / Priam block tag.
+    uint8_t *floppy_tag[FLOPPY_TAG_KINDS];        ///< Floppy tag records, as stored for twin #0 (heap, may be NULL).
+    uint32_t floppy_tag_width[FLOPPY_TAG_KINDS];  ///< Bytes of each floppy_tag record.
 } TwinInstance;
 
 /** \struct TwinSectorGroupEntry
@@ -272,6 +278,8 @@ typedef struct aaruformat_context
     uint8_t *sector_suffix;               ///< Raw per-sector suffix (EDC/ECC) uncorrected.
     uint8_t *sector_suffix_corrected;     ///< Corrected suffix if stored separately.
     uint8_t *sector_subchannel;           ///< Raw 96-byte subchannel (if captured).
+    uint8_t *floppy_tags[FLOPPY_TAG_KINDS];       ///< Floppy tags: one record per user and overflow sector, per kind.
+    uint32_t floppy_tag_width[FLOPPY_TAG_KINDS];  ///< Bytes of each record of floppy_tags (0 if none).
     uint8_t *mode2_subheaders;            ///< MODE2 Form1/Form2 8-byte subheaders (concatenated).
     uint8_t *sector_id;                   ///< DVD sector ID (4 bytes) if present.
     uint8_t *sector_ied;                  ///< DVD sector IED (2 bytes) if present.
@@ -401,6 +409,7 @@ typedef struct aaruformat_context
     bool dirty_sector_suffix_block;            ///< True if sector suffix block should be written during close
     bool dirty_sector_suffix_ddt;              ///< True if sector suffix DDT should be written during close
     bool dirty_sector_subchannel_block;        ///< True if subchannel block should be written during close
+    bool dirty_floppy_tags;                    ///< True if the floppy tag blocks should be written during close
     bool dirty_dvd_long_sector_blocks;         ///< True if DVD long sector blocks should be written during close
     bool dirty_bd_sector_edc_block;            ///< True if Blu-ray sector EDC data block should be written during close
     bool dirty_dvd_title_key_decrypted_block;  ///< True if decrypted title key block should be written during close

@@ -367,6 +367,20 @@ const char *data_type_to_string(uint16_t type)
             return "Priam DataTower Tag";
         case kDataTypeAppleWidgetTag:
             return "Apple Widget Tag";
+        case kDataTypeFloppyAddressMark:
+            return "Floppy Address Marks";
+        case kDataTypeFloppyDataMark:
+            return "Floppy Data Marks";
+        case kDataTypeFloppyDataChecksum:
+            return "Floppy Data Checksums";
+        case kDataTypeAmigaSectorLabel:
+            return "Amiga Sector Labels";
+        case kDataTypeAppleIIVolume:
+            return "Apple II Volume Numbers";
+        case kDataTypeCommodoreDiskId:
+            return "Commodore Disk IDs";
+        case kDataTypeFloppyWeakMask:
+            return "Floppy Weak Bit Masks";
         case kDataTypeCdMcn:
             return "CD Media Catalogue Number";
         case kDataTypeCdSectorPrefixCorrected:
@@ -1611,6 +1625,18 @@ const char *sector_tag_type_to_string(int32_t type)
             return "Blu-ray Sector EDC";
         case kSectorTagAppleWidget:
             return "Apple Widget Tag";
+        case kSectorTagFloppyDataMark:
+            return "Floppy Data Mark";
+        case kSectorTagFloppyDataChecksum:
+            return "Floppy Data Checksum";
+        case kSectorTagAmigaSectorLabel:
+            return "Amiga Sector Label";
+        case kSectorTagAppleIIVolume:
+            return "Apple II Volume";
+        case kSectorTagCommodoreDiskId:
+            return "Commodore Disk ID";
+        case kSectorTagFloppyWeakMask:
+            return "Floppy Weak Bit Mask";
         default:
             return "Unknown Sector Tag";
     }

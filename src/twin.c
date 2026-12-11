@@ -169,9 +169,31 @@ static uint32_t twin_component_size(const aaruformat_context *ctx, const int com
         case kTwinCompTag:
             return apple_tag_size(ctx);
         default:
+            // Floppy tags have the width of their records, which grows with the longest tag of variable length
+            if(comp >= kTwinCompFloppyTag && comp < kTwinCompCount)
+                return ctx->image_info.MetadataMediaType == BlockMedia
+                           ? ctx->floppy_tag_width[comp - kTwinCompFloppyTag]
+                           : 0;
+
             return 0;
     }
 }
+
+/** True for the components kept in heap buffers of the instance (floppy tags), not inside it. */
+static bool twin_is_floppy_component(const int comp) { return comp >= kTwinCompFloppyTag && comp < kTwinCompCount; }
+
+/**
+ * Copies size bytes of a component of an instance to dst. A floppy tag stored narrower than size (its records were
+ * widened since) is zero padded, as the records are.
+ */
+static void twin_get_value(const TwinInstance *instance, const int comp, uint8_t *dst, const uint32_t size);
+
+/**
+ * Sets a component of an instance from size bytes. Floppy tags get a new buffer: the old one may still belong to the
+ * instance stored in the group, and is freed only once the new instance replaces it (twin_release_replaced()).
+ * Returns false when out of memory.
+ */
+static bool twin_set_value(TwinInstance *instance, const int comp, const uint8_t *src, const uint32_t size);
 
 /** Pointer to the storage of a component inside a twin instance. */
 static uint8_t *twin_instance_field(TwinInstance *instance, const int comp)
@@ -205,6 +227,57 @@ static uint8_t *twin_instance_field(TwinInstance *instance, const int comp)
     }
 }
 
+static void twin_get_value(const TwinInstance *instance, const int comp, uint8_t *dst, const uint32_t size)
+{
+    if(twin_is_floppy_component(comp))
+    {
+        const int      kind  = comp - kTwinCompFloppyTag;
+        const uint32_t width = instance->floppy_tag_width[kind];
+
+        memset(dst, 0, size);
+        if(instance->floppy_tag[kind] != NULL) memcpy(dst, instance->floppy_tag[kind], width < size ? width : size);
+        return;
+    }
+
+    memcpy(dst, twin_instance_field((TwinInstance *)instance, comp), size);
+}
+
+static bool twin_set_value(TwinInstance *instance, const int comp, const uint8_t *src, const uint32_t size)
+{
+    if(twin_is_floppy_component(comp))
+    {
+        const int kind  = comp - kTwinCompFloppyTag;
+        uint8_t  *value = malloc(size == 0 ? 1 : size);
+
+        if(value == NULL) return false;
+
+        memcpy(value, src, size);
+        instance->floppy_tag[kind]       = value;
+        instance->floppy_tag_width[kind] = size;
+        return true;
+    }
+
+    memcpy(twin_instance_field(instance, comp), src, size);
+    return true;
+}
+
+/** Frees the floppy tag buffers of an instance. */
+static void twin_free_instance(TwinInstance *instance)
+{
+    for(int kind = 0; kind < FLOPPY_TAG_KINDS; kind++)
+    {
+        free(instance->floppy_tag[kind]);
+        instance->floppy_tag[kind] = NULL;
+    }
+}
+
+/** Frees the floppy tag buffers of old that replacement no longer uses. */
+static void twin_release_replaced(TwinInstance *old, const TwinInstance *replacement)
+{
+    for(int kind = 0; kind < FLOPPY_TAG_KINDS; kind++)
+        if(old->floppy_tag[kind] != replacement->floppy_tag[kind]) free(old->floppy_tag[kind]);
+}
+
 /**
  * Pointer to the per-sector storage slot of a component for the given internal index, or NULL if the storage does
  * not exist (and allocate is false or the allocation failed). User data has no slot.
@@ -214,6 +287,22 @@ static uint8_t *twin_slot(aaruformat_context *ctx, const int comp, uint64_t inde
     const uint32_t size  = twin_component_size(ctx, comp);
     uint64_t       total = twin_total_sectors(ctx);
     uint8_t      **array = NULL;
+
+    // Floppy tags cover the user area and overflow sectors only, indexed by sector address
+    if(twin_is_floppy_component(comp))
+    {
+        if(index < ctx->user_data_ddt_header.negative || size == 0) return NULL;
+
+        const int      kind    = comp - kTwinCompFloppyTag;
+        const uint64_t address = index - ctx->user_data_ddt_header.negative;
+
+        if(address >= floppy_tag_records(ctx)) return NULL;
+
+        if(ctx->floppy_tags[kind] == NULL && (!allocate || floppy_tag_ensure_width(ctx, kind, size) != 0))
+            return NULL;
+
+        return floppy_tag_slot(ctx, kind, address);
+    }
 
     // Apple / Priam tags cover the user area and overflow sectors only, indexed by sector address
     if(comp == kTwinCompTag)
@@ -274,13 +363,17 @@ static uint8_t *twin_slot(aaruformat_context *ctx, const int comp, uint64_t inde
 /** Saved contents of the slots of twin #0 while a twin operation runs. */
 typedef struct
 {
-    bool    had[kTwinCompCount];
-    uint8_t bytes[kTwinCompCount][96];
+    bool     had[kTwinCompCount];
+    uint8_t  bytes[kTwinCompCount][96];
+    uint8_t *floppy[FLOPPY_TAG_KINDS];        ///< Saved floppy tag records (heap: they can be 64 KiB wide).
+    uint32_t floppy_width[FLOPPY_TAG_KINDS];  ///< Width of each saved floppy tag record.
 } TwinSlotBackup;
 
 /** Places the components of instance (or nothing, when NULL) into the slots of the sector. */
 static void twin_swap_in(aaruformat_context *ctx, const uint64_t index, TwinInstance *instance, TwinSlotBackup *backup)
 {
+    memset(backup->floppy, 0, sizeof(backup->floppy));
+
     for(int comp = kTwinCompData + 1; comp < kTwinCompCount; comp++)
     {
         const uint32_t size    = twin_component_size(ctx, comp);
@@ -297,19 +390,34 @@ static void twin_swap_in(aaruformat_context *ctx, const uint64_t index, TwinInst
 
         if(existing != NULL)
         {
-            backup->had[comp] = true;
-            memcpy(backup->bytes[comp], slot, size);
+            if(twin_is_floppy_component(comp))
+            {
+                const int kind = comp - kTwinCompFloppyTag;
+
+                backup->floppy[kind] = malloc(size);
+                if(backup->floppy[kind] != NULL)
+                {
+                    memcpy(backup->floppy[kind], slot, size);
+                    backup->floppy_width[kind] = size;
+                    backup->had[comp]          = true;
+                }
+            }
+            else
+            {
+                backup->had[comp] = true;
+                memcpy(backup->bytes[comp], slot, size);
+            }
         }
 
         if(present)
-            memcpy(slot, twin_instance_field(instance, comp), size);
+            twin_get_value(instance, comp, slot, size);
         else
             memset(slot, 0, size);
     }
 }
 
 /** Copies the slot values of the sector into instance. */
-static void twin_capture(aaruformat_context *ctx, const uint64_t index, TwinInstance *instance)
+static bool twin_capture(aaruformat_context *ctx, const uint64_t index, TwinInstance *instance)
 {
     for(int comp = kTwinCompData + 1; comp < kTwinCompCount; comp++)
     {
@@ -319,16 +427,20 @@ static void twin_capture(aaruformat_context *ctx, const uint64_t index, TwinInst
         if(slot == NULL)
         {
             instance->present &= ~(1U << comp);
+            if(twin_is_floppy_component(comp)) instance->floppy_tag[comp - kTwinCompFloppyTag] = NULL;
             continue;
         }
 
-        memcpy(twin_instance_field(instance, comp), slot, size);
+        if(!twin_set_value(instance, comp, slot, size)) return false;
+
         instance->present |= 1U << comp;
     }
+
+    return true;
 }
 
 /** Restores the slots of twin #0. Slots whose storage was created by the twin operation are zeroed. */
-static void twin_restore(aaruformat_context *ctx, const uint64_t index, const TwinSlotBackup *backup)
+static void twin_restore(aaruformat_context *ctx, const uint64_t index, TwinSlotBackup *backup)
 {
     for(int comp = kTwinCompData + 1; comp < kTwinCompCount; comp++)
     {
@@ -337,10 +449,25 @@ static void twin_restore(aaruformat_context *ctx, const uint64_t index, const Tw
 
         if(slot == NULL) continue;
 
-        if(backup->had[comp])
-            memcpy(slot, backup->bytes[comp], size);
-        else
+        if(!backup->had[comp])
             memset(slot, 0, size);
+        else if(twin_is_floppy_component(comp))
+        {
+            // The records may have been widened meanwhile: the saved record is zero padded to the new width
+            const int      kind  = comp - kTwinCompFloppyTag;
+            const uint32_t saved = backup->floppy_width[kind];
+
+            memset(slot, 0, size);
+            memcpy(slot, backup->floppy[kind], saved < size ? saved : size);
+        }
+        else
+            memcpy(slot, backup->bytes[comp], size);
+    }
+
+    for(int kind = 0; kind < FLOPPY_TAG_KINDS; kind++)
+    {
+        free(backup->floppy[kind]);
+        backup->floppy[kind] = NULL;
     }
 }
 
@@ -409,6 +536,8 @@ static int32_t twin_validate_address(const aaruformat_context *ctx, const uint64
 static void twin_free_group(TwinSectorGroupEntry *group)
 {
     if(group == NULL) return;
+
+    for(uint16_t t = 0; group->instances != NULL && t + 1 < group->count; t++) twin_free_instance(&group->instances[t]);
 
     free(group->instances);
     free(group);
@@ -684,6 +813,9 @@ static int32_t twin_write_common(void *context, const uint64_t sector_address, c
     memset(&instance, 0, sizeof(TwinInstance));
     if(twin_index < count) instance = group->instances[twin_index - 1];
 
+    // The floppy tag buffers the stored instance owns: capturing gives instance new ones
+    const TwinInstance previous = instance;
+
     TwinSlotBackup backup;
     twin_swap_in(ctx, index, &instance, &backup);
 
@@ -708,7 +840,7 @@ static int32_t twin_write_common(void *context, const uint64_t sector_address, c
 
     if(res == AARUF_STATUS_OK)
     {
-        twin_capture(ctx, index, &instance);
+        if(!twin_capture(ctx, index, &instance)) res = AARUF_ERROR_NOT_ENOUGH_MEMORY;
 
         if(ctx->twin_write_entry_set)
         {
@@ -719,12 +851,20 @@ static int32_t twin_write_common(void *context, const uint64_t sector_address, c
 
     twin_restore(ctx, index, &backup);
 
-    if(res != AARUF_STATUS_OK) return res;
+    if(res != AARUF_STATUS_OK)
+    {
+        twin_release_replaced(&instance, &previous);
+        return res;
+    }
 
     if(group == NULL)
     {
         res = twin_create_group(ctx, sector_address, negative, index, &group);
-        if(res != AARUF_STATUS_OK) return res;
+        if(res != AARUF_STATUS_OK)
+        {
+            twin_release_replaced(&instance, &previous);
+            return res;
+        }
     }
 
     if(twin_index == group->count)
@@ -737,7 +877,11 @@ static int32_t twin_write_common(void *context, const uint64_t sector_address, c
 
             TwinInstance *grown = realloc(group->instances, new_capacity * sizeof(TwinInstance));
 
-            if(grown == NULL) return AARUF_ERROR_NOT_ENOUGH_MEMORY;
+            if(grown == NULL)
+            {
+                twin_release_replaced(&instance, &previous);
+                return AARUF_ERROR_NOT_ENOUGH_MEMORY;
+            }
 
             group->instances = grown;
             group->capacity  = (uint16_t)new_capacity;
@@ -745,6 +889,10 @@ static int32_t twin_write_common(void *context, const uint64_t sector_address, c
 
         group->count++;
     }
+
+    // The replaced instance's floppy tag buffers that the new one does not keep are no longer referenced (an
+    // appended instance has no previous one)
+    if(twin_index < count) twin_release_replaced(&group->instances[twin_index - 1], &instance);
 
     group->instances[twin_index - 1] = instance;
     ctx->dirty_twin_table            = true;
@@ -990,6 +1138,8 @@ static uint16_t twin_component_data_type(const aaruformat_context *ctx, const in
         case kTwinCompTag:
             return apple_tag_data_type(apple_tag_type(ctx));
         default:
+            if(twin_is_floppy_component(comp)) return floppy_tag_data_type(comp - kTwinCompFloppyTag);
+
             return kDataTypeNone;
     }
 }
@@ -1061,7 +1211,24 @@ static int twin_component_from_descriptor(const TwinComponentDescriptor *descrip
             size = 24;
             break;
         default:
-            return -1;
+        {
+            // Floppy tags: fixed-size kinds have their size, the others any record width that holds a length
+            const int kind = floppy_tag_kind_from_data_type(descriptor->dataType);
+
+            if(kind < 0) return -1;
+
+            comp = kTwinCompFloppyTag + kind;
+            size = floppy_tag_fixed_size(kind);
+
+            if(size == 0)
+            {
+                if(descriptor->size < 3 || descriptor->size > FLOPPY_TAG_MAX_RECORD) return -1;
+
+                size = descriptor->size;
+            }
+
+            break;
+        }
     }
 
     if(descriptor->kind != kind || descriptor->size != size) return -1;
@@ -1232,6 +1399,10 @@ static int32_t twin_parse_block(const aaruformat_context *ctx, const uint8_t *ra
                                         twin_instance_field(inst, map[i]), apple_tag_type(ctx)) != 0)
                         continue;
                 }
+                else if(twin_is_floppy_component(map[i]))
+                {
+                    if(!twin_set_value(inst, map[i], record + offsets[i], descriptors[i].size)) continue;
+                }
                 else
                     memcpy(twin_instance_field(inst, map[i]), record + offsets[i], descriptors[i].size);
 
@@ -1337,6 +1508,17 @@ void process_twin_sector_table(aaruformat_context *ctx, const IndexEntry *entry)
 
     free_twin_sectors(ctx);
     ctx->twin_sectors = groups;
+
+    // A twin's floppy tag can be longer than every tag of twin #0 (or be the only one): the records must hold it
+    TwinSectorGroupEntry *group = NULL;
+    TwinSectorGroupEntry *tmp   = NULL;
+
+    HASH_ITER(hh, ctx->twin_sectors, group, tmp)
+    for(uint16_t t = 0; t + 1 < group->count; t++)
+        for(int kind = 0; kind < FLOPPY_TAG_KINDS; kind++)
+            if(group->instances[t].floppy_tag[kind] != NULL &&
+               floppy_tag_ensure_width(ctx, kind, group->instances[t].floppy_tag_width[kind]) != AARUF_STATUS_OK)
+                FATAL("Could not widen the floppy tags to hold a twin's");
 
     TRACE("Exiting process_twin_sector_table(): %u twinned sectors", HASH_COUNT(ctx->twin_sectors));
 }
@@ -1527,7 +1709,7 @@ int32_t write_twin_sector_table(aaruformat_context *ctx)
                 if(inst->present & 1U << components[i])
                 {
                     present |= 1U << i;
-                    memcpy(record + offset, twin_instance_field(inst, components[i]), size);
+                    twin_get_value(inst, components[i], record + offset, size);
                 }
 
                 offset += size;

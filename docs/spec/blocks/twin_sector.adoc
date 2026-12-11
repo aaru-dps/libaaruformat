@@ -203,6 +203,17 @@ typedef struct TwinComponentDescriptor
 |Inline
 |12, 20, 20, 24
 |Block media tag.
+
+|`AmigaSectorLabel`, `AppleIIVolume`, `CommodoreDiskId`
+|Inline
+|16, 1, 2
+|Floppy sector tag of fixed width.
+
+|`FloppyAddressMark`, `FloppyDataMark`, `FloppyDataChecksum`, `FloppyWeakMask`
+|Inline
+|Record width
+|Floppy sector tag of variable width, as its record in the data block: a 16-bit length and the field, zero padded.
+A writer gives the descriptor the width of the image's records; a reader whose records are narrower widens them.
 |===
 
 Writers only declare the components that at least one record uses.

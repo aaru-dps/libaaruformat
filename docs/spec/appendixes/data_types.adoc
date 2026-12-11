@@ -125,4 +125,11 @@ The most current and authoritative list is always maintained in the `libaaruform
 |111 |MiniDisc User TOC
 |112 |MD-DATA pre-mastered TOC
 |113 |Apple Widget tag (20 bytes)
+|114 |Floppy address marks
+|115 |Floppy data marks
+|116 |Floppy data checksums
+|117 |Amiga sector labels (16 bytes)
+|118 |Apple II volume numbers (1 byte)
+|119 |Commodore disk IDs (2 bytes)
+|120 |Floppy weak bit masks
 |===

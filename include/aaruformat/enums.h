@@ -159,6 +159,13 @@ typedef enum
         111,  ///< User TOC, contains fragments, track names, and can be from 1 to 3 sectors of 2336 bytes
     kDataTypeMiniDiscPtoc = 112,  ///< Pre-mastered TOC that only appears on MD-DATA discs
     kDataTypeAppleWidgetTag = 113,  ///< Apple Widget (20‑byte) sector header.
+    kDataTypeFloppyAddressMark   = 114,  ///< Floppy address marks: per sector, a 16-bit length and the mark.
+    kDataTypeFloppyDataMark      = 115,  ///< Floppy data marks: per sector, a 16-bit length and the mark.
+    kDataTypeFloppyDataChecksum  = 116,  ///< Floppy data checksums: per sector, a 16-bit length and the checksum.
+    kDataTypeAmigaSectorLabel    = 117,  ///< Amiga sector labels, 16 bytes per sector.
+    kDataTypeAppleIIVolume       = 118,  ///< Apple II DOS volume numbers, 1 byte per sector.
+    kDataTypeCommodoreDiskId     = 119,  ///< Commodore disk IDs, 2 bytes per sector.
+    kDataTypeFloppyWeakMask      = 120,  ///< Floppy weak bit masks: per sector, a 16-bit length and the mask.
 } DataType;
 
 /**

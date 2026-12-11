@@ -121,6 +121,23 @@ void                  process_twin_sector_table(aaruformat_context *ctx, const I
 int32_t               verify_twin_sector_table(aaruformat_context *ctx, uint64_t offset);
 int32_t               write_twin_sector_table(aaruformat_context *ctx);
 void                  free_twin_sectors(aaruformat_context *ctx);
+
+/** Widest floppy tag record: a 16-bit length and a tag of up to 65535 bytes. */
+#define FLOPPY_TAG_MAX_RECORD (UINT16_MAX + 2U)
+int      floppy_tag_kind(int32_t tag);
+int      floppy_tag_kind_from_data_type(uint16_t data_type);
+uint16_t floppy_tag_data_type(int kind);
+int32_t  floppy_tag_sector_tag(int kind);
+uint32_t floppy_tag_fixed_size(int kind);
+uint64_t floppy_tag_records(const aaruformat_context *ctx);
+int32_t  floppy_tag_ensure_width(aaruformat_context *ctx, int kind, uint32_t width);
+uint8_t *floppy_tag_slot(const aaruformat_context *ctx, int kind, uint64_t sector_address);
+int32_t  floppy_tag_write(aaruformat_context *ctx, int kind, uint64_t sector_address, const uint8_t *data,
+                          uint32_t length);
+int32_t  floppy_tag_read(const aaruformat_context *ctx, int kind, uint64_t sector_address, uint8_t *buffer,
+                         uint32_t *length);
+bool     floppy_tag_load(aaruformat_context *ctx, int kind, const BlockHeader *header, uint8_t *data);
+void     free_floppy_tags(aaruformat_context *ctx);
 bool                  is_bluray_media(uint32_t media_type);
 int32_t               apple_tag_type(const aaruformat_context *ctx);
 uint32_t              apple_tag_size(const aaruformat_context *ctx);

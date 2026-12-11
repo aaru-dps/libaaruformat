@@ -117,6 +117,7 @@ add_executable(tests_run
     resume_changes.cpp
     hash_map.cpp
     twin_sectors.cpp
+    floppy_tags.cpp
     multilevel_ddt.cpp
     flush_checkpoint.cpp
     sector_tags.cpp

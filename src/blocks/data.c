@@ -633,6 +633,19 @@ block_recovered:
             ctx->readableSectorTags[native_type] = true;
             break;
         }
+        case kDataTypeFloppyAddressMark:
+        case kDataTypeFloppyDataMark:
+        case kDataTypeFloppyDataChecksum:
+        case kDataTypeAmigaSectorLabel:
+        case kDataTypeAppleIIVolume:
+        case kDataTypeCommodoreDiskId:
+        case kDataTypeFloppyWeakMask:
+            if(!floppy_tag_load(ctx, floppy_tag_kind_from_data_type(entry->dataType), &block_header, data))
+            {
+                FATAL("Floppy tag block of data type %u does not fit the image, ignoring it", entry->dataType);
+                free(data);
+            }
+            break;
         case kDataTypeCdSubHeader:
             free(ctx->mode2_subheaders);
             ctx->mode2_subheaders                          = data;

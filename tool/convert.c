@@ -161,7 +161,7 @@ static char *utf16le_to_utf8(const uint8_t *utf16_data, int32_t utf16_length)
 typedef struct
 {
     int32_t  tag;
-    uint32_t size;
+    uint32_t size;            ///< Size in bytes, 0 for tags of variable length.
     bool     in_long_sector;  ///< Already part of the long sector, not copied separately in long mode.
 } CopyableSectorTag;
 
@@ -179,6 +179,13 @@ static const CopyableSectorTag copyable_sector_tags[] = {
     {      kSectorTagPriamDataTower, 24,  true},
     {         kSectorTagBdSectorEdc,  4,  true},
     {         kSectorTagAppleWidget, 20,  true},
+    {   kSectorTagFloppyAddressMark,  0, false},
+    {      kSectorTagFloppyDataMark,  0, false},
+    {  kSectorTagFloppyDataChecksum,  0, false},
+    {    kSectorTagAmigaSectorLabel, 16, false},
+    {       kSectorTagAppleIIVolume,  1, false},
+    {     kSectorTagCommodoreDiskId,  2, false},
+    {      kSectorTagFloppyWeakMask,  0, false},
 };
 
 /** Counters of what was copied. */
@@ -260,13 +267,33 @@ static int32_t copy_sector_instance(aaruformat_context *input_ctx, aaruformat_co
     for(size_t t = 0; t < tag_count; t++)
     {
         uint8_t  tag_data[96];
+        uint8_t *buffer     = tag_data;
         uint32_t tag_length = tags[t]->size;
 
-        if(aaruf_read_sector_twin_tag(input_ctx, sector, negative, twin, tag_data, &tag_length, tags[t]->tag) !=
-           AARUF_STATUS_OK)
-            continue;
+        // Tags of variable length tell their length when asked with no buffer
+        if(tag_length == 0)
+        {
+            if(aaruf_read_sector_twin_tag(input_ctx, sector, negative, twin, NULL, &tag_length, tags[t]->tag) !=
+                   AARUF_ERROR_INCORRECT_DATA_SIZE ||
+               tag_length == 0)
+                continue;
 
-        res = aaruf_write_sector_twin_tag(output_ctx, sector, negative, twin, tag_data, tag_length, tags[t]->tag);
+            if(tag_length > sizeof(tag_data))
+            {
+                buffer = malloc(tag_length);
+                if(buffer == NULL) return AARUF_ERROR_NOT_ENOUGH_MEMORY;
+            }
+        }
+
+        if(aaruf_read_sector_twin_tag(input_ctx, sector, negative, twin, buffer, &tag_length, tags[t]->tag) !=
+           AARUF_STATUS_OK)
+        {
+            if(buffer != tag_data) free(buffer);
+            continue;
+        }
+
+        res = aaruf_write_sector_twin_tag(output_ctx, sector, negative, twin, buffer, tag_length, tags[t]->tag);
+        if(buffer != tag_data) free(buffer);
         if(res != AARUF_STATUS_OK) return res;
 
         statistics->tags++;

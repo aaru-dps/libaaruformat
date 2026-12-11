@@ -328,7 +328,8 @@ add_library(aaruformat
             include/erasure_internal.h
             include/aaruformat/structs/erasure.h
             src/twin.c
-            include/aaruformat/structs/twin.h)
+            include/aaruformat/structs/twin.h
+            src/floppy_tags.c)
 
 # Set up include directories for the target
 target_include_directories(aaruformat

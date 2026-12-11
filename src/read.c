@@ -2738,6 +2738,35 @@ AARU_EXPORT int32_t AARU_CALL aaruf_read_sector_tag(const void *context, const u
             memcpy(buffer, ctx->sector_decrypted_title_key + corrected_sector_address * 5, 5);
             TRACE("Exiting aaruf_read_sector_tag() = AARUF_STATUS_OK");
             return AARUF_STATUS_OK;
+        case kSectorTagFloppyAddressMark:
+        case kSectorTagFloppyDataMark:
+        case kSectorTagFloppyDataChecksum:
+        case kSectorTagAmigaSectorLabel:
+        case kSectorTagAppleIIVolume:
+        case kSectorTagCommodoreDiskId:
+        case kSectorTagFloppyWeakMask:
+        {
+            if(ctx->image_info.MetadataMediaType != BlockMedia)
+            {
+                FATAL("Invalid media type for tag");
+                TRACE("Exiting aaruf_read_sector_tag() = AARUF_ERROR_INCORRECT_MEDIA_TYPE");
+                return AARUF_ERROR_INCORRECT_MEDIA_TYPE;
+            }
+
+            // Floppy tags cover the user area and overflow sectors only, indexed by sector address
+            if(negative)
+            {
+                FATAL("Sector tag not found");
+                TRACE("Exiting aaruf_read_sector_tag() = AARUF_ERROR_SECTOR_TAG_NOT_PRESENT");
+                return AARUF_ERROR_SECTOR_TAG_NOT_PRESENT;
+            }
+
+            // Tags of variable length accept any buffer large enough and return their length
+            const int32_t res = floppy_tag_read(ctx, floppy_tag_kind(tag), sector_address, buffer, length);
+
+            TRACE("Exiting aaruf_read_sector_tag() = %d", res);
+            return res;
+        }
         case kSectorTagAppleSony:
         case kSectorTagAppleProfile:
         case kSectorTagAppleWidget:

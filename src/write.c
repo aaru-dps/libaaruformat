@@ -2874,6 +2874,41 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector_tag(void *context, const uint64
             ctx->dirty_dvd_title_key_decrypted_block = true;  // Mark title key block as dirty
             TRACE("Exiting aaruf_write_sector_tag() = AARUF_STATUS_OK");
             return AARUF_STATUS_OK;
+        case kSectorTagFloppyAddressMark:
+        case kSectorTagFloppyDataMark:
+        case kSectorTagFloppyDataChecksum:
+        case kSectorTagAmigaSectorLabel:
+        case kSectorTagAppleIIVolume:
+        case kSectorTagCommodoreDiskId:
+        case kSectorTagFloppyWeakMask:
+        {
+            if(ctx->image_info.MetadataMediaType != BlockMedia)
+            {
+                FATAL("Invalid media type for tag");
+                TRACE("Exiting aaruf_write_sector_tag() = AARUF_ERROR_INCORRECT_MEDIA_TYPE");
+                return AARUF_ERROR_INCORRECT_MEDIA_TYPE;
+            }
+
+            // Floppy tags cover the user area and overflow sectors only, indexed by sector address
+            if(negative)
+            {
+                FATAL("Negative sectors cannot have floppy tags");
+                TRACE("Exiting aaruf_write_sector_tag() = AARUF_ERROR_SECTOR_OUT_OF_BOUNDS");
+                return AARUF_ERROR_SECTOR_OUT_OF_BOUNDS;
+            }
+
+            if(length > UINT16_MAX)
+            {
+                FATAL("Incorrect tag size");
+                TRACE("Exiting aaruf_write_sector_tag() = AARUF_ERROR_INCORRECT_DATA_SIZE");
+                return AARUF_ERROR_INCORRECT_DATA_SIZE;
+            }
+
+            const int32_t res = floppy_tag_write(ctx, floppy_tag_kind(tag), sector_address, data, (uint32_t)length);
+
+            TRACE("Exiting aaruf_write_sector_tag() = %d", res);
+            return res;
+        }
         case kSectorTagAppleSony:
         case kSectorTagAppleProfile:
         case kSectorTagAppleWidget:

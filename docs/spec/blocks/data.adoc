@@ -73,3 +73,56 @@ typedef struct BlockHeader
 |crc64
 |The CRC64-ECMA checksum of the decompressed data.
 |===
+
+==== Floppy sector tags
+
+Floppy formats record per-sector fields outside the user data.
+Each kind is kept in one data block of its own data type, with one record per user and overflow sector, in sector address order: negative sectors have none.
+`sectorSize` is the width of every record.
+
+[cols="2,1,1,4",options="header"]
+|===
+|Data type |Value |Record |Contents
+
+|`FloppyAddressMark`
+|114
+|Variable
+|The address mark (ID field) as recorded, with its sync and CRC or checksum bytes.
+
+|`FloppyDataMark`
+|115
+|Variable
+|The data address mark as recorded, with its sync bytes: `A1 A1 A1 FB` in MFM, `FB`, `F8`, `FA` or `F9` in FM, `D5 AA AD` in Apple II GCR, `07` in Commodore GCR.
+
+|`FloppyDataChecksum`
+|116
+|Variable
+|The CRC or checksum that follows the data field, as recorded: 2 bytes in FM and MFM, 1 in Apple II and Commodore GCR, 4 in Amiga MFM.
+
+|`AmigaSectorLabel`
+|117
+|16 bytes
+|The sector label (operating system recovery information) of the Amiga sector header.
+
+|`AppleIIVolume`
+|118
+|1 byte
+|The volume number of the Apple II DOS address field.
+
+|`CommodoreDiskId`
+|119
+|2 bytes
+|The disk ID of the Commodore sector header, in the order it is recorded.
+
+|`FloppyWeakMask`
+|120
+|Variable
+|One bit per bit of user data, set where reading it gives different values: as long as the sector's data.
+|===
+
+A record of fixed width holds the field itself.
+
+The fields of variable width can differ in length between sectors of one image, as FM and MFM tracks on the same disk do.
+Their records are a little-endian 16-bit length followed by the field, padded with zeros, all as wide as the longest field plus 2.
+A length of 0 means the sector has no such field.
+

@@ -53,6 +53,7 @@ libaaruformat/
 │   ├── ngcw/          # NGC/Wii support (LFG PRNG junk, Wii crypto)
 │   ├── erasure.c      # Erasure coding read/write integration
 │   ├── twin.c         # Twin sectors (several physical sectors per address, TWTB)
+│   ├── floppy_tags.c  # Floppy sector tags (address/data marks, checksums, Amiga labels, weak masks…)
 │   ├── open.c         # Image opening (V1/V2, backup header recovery)
 │   ├── close.c        # Image closing and resource cleanup
 │   ├── close_write.c  # Write finalization (DDT, metadata, index serialization)
@@ -203,6 +204,7 @@ Tests are in the `tests/` directory using Google Test framework:
 - `large_file_io.cpp` - Large file (>2 GiB) I/O tests
 - `mode2_nocrc.cpp`, `mode2_errored.cpp` - CD Mode 2 edge cases
 - `twin_sectors.cpp` - Twin sectors (block, CD, DVD, Apple, multi-level DDT, resume, EC recovery)
+- `floppy_tags.cpp` - Floppy sector tags of fixed and variable width, with twins and resume
 - `flush_checkpoint.cpp` - Reading back sectors being written, `aaruf_flush()` checkpoints, compression changes while writing
 - `resume_changes.cpp` - Changes made to a resumed image are stored: long sectors, metadata, dropped checksums
 - `flux_only_image.cpp` - Images with flux captures only, flux captures added when resuming, images with neither sectors nor flux captures
