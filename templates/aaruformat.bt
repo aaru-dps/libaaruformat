@@ -1301,8 +1301,18 @@ typedef struct
     FloppyMappingRegion region;
     FloppyTrackOrder    order;
     ubyte               sizeCode;
-    ubyte               reserved[7];
+    ubyte               skewTable;
+    ubyte               reserved[6];
 } TrackLayoutMapping;
+
+typedef struct
+{
+    uint16 entries;
+    uint16 reserved0;
+    uint   reserved1;
+    if(entries > 0)
+        uint16 positions[(entries + 3) & ~3];
+} TrackLayoutSkewTable <optimize=false>;
 
 typedef struct
 {
@@ -1342,7 +1352,7 @@ typedef struct
     BlockType       identifier;
     CompressionType compression;
     ubyte           mappings;
-    ubyte           reserved;
+    ubyte           skewTables;
     uint            tracks;
     uint            reserved2;
     uint64          sectors;
@@ -1358,6 +1368,8 @@ typedef struct
             TrackLayoutTrack trackEntries[tracks];
         if(sectors > 0)
             TrackLayoutSector sectorEntries[sectors] <optimize=true>;
+        if(skewTables > 0)
+            TrackLayoutSkewTable skewTableEntries[skewTables];
     }
     else
         ubyte payload[cmpLength];

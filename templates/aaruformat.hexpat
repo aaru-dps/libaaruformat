@@ -1325,7 +1325,16 @@ struct TrackLayoutMapping
     FloppyMappingRegion region;
     FloppyTrackOrder    order;
     u8                  sizeCode;
-    u8                  reserved[7];
+    u8                  skewTable;
+    u8                  reserved[6];
+};
+
+struct TrackLayoutSkewTable
+{
+    u16 entries;
+    u16 reserved0;
+    u32 reserved1;
+    u16 positions[(entries + 3) & ~3];
 };
 
 struct TrackLayoutTrack
@@ -1366,7 +1375,7 @@ struct TrackLayoutBlock
     BlockType       identifier;
     CompressionType compression;
     u8              mappings;
-    u8              reserved;
+    u8              skewTables;
     u32             tracks;
     u32             reserved2;
     u64             sectors;
@@ -1380,6 +1389,7 @@ struct TrackLayoutBlock
         TrackLayoutMapping trackMappings[mappings];
         TrackLayoutTrack   trackEntries[tracks];
         TrackLayoutSector  sectorEntries[sectors];
+        TrackLayoutSkewTable skewTableEntries[skewTables];
     }
     else
         u8 payload[cmpLength];
