@@ -756,7 +756,19 @@ enum DataType : u16
     ErasureParityDdt                 = 105,
     ErasureParityDdtPrimary          = 106,
     ErasureParityMeta                = 107,
-    ErasureParityIndex               = 108
+    ErasureParityIndex               = 108,
+    MiniDiscType                     = 109,
+    MiniDiscDefectList               = 110,
+    MiniDiscUtoc                     = 111,
+    MiniDiscPtoc                     = 112,
+    AppleWidgetTag                   = 113,
+    FloppyAddressMark                = 114,
+    FloppyDataMark                   = 115,
+    FloppyDataChecksum               = 116,
+    AmigaSectorLabel                 = 117,
+    AppleIIVolume                    = 118,
+    CommodoreDiskId                  = 119,
+    FloppyWeakMask                   = 120
 };
 
 enum BlockType : u32
