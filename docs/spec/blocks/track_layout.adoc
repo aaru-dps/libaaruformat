@@ -20,7 +20,8 @@ Every physical sector with a data field has an address in the user data deduplic
 
 . A sector with no data field (`NoDataField`) has no address.
 . A sector with no ID field (`NoIdField`) has the next loose overflow address (rule 5).
-. A sector of subtrack 0 whose ID cylinder and head are the physical track and head, and whose ID sector number a mapping covers for that track and head, has the address the mapping gives it.
+. A sector of subtrack 0 whose ID sector number a mapping covers for that track and head, and whose ID cylinder and head are the physical track and head, has the address the mapping gives it.
+The mapping's flags can say that the ID cylinder or the ID head is not checked.
 . A sector whose address by rule 3 already belongs to an earlier sector of the same track is a twin of it: the next instance of that address in the twin sector table, in physical order.
 Twin #0 is the first sector in physical order, the one a controller finds first.
 . Any other sector has the next loose overflow address: the overflow area of the deduplication table holds the addresses the overflow mappings give, then loose addresses in the order they were given.
@@ -39,6 +40,17 @@ address = firstLba + ordinal * sectorsPerTrack + position(idSector - firstSector
 
 where `cylinders` is `lastCylinder - firstCylinder + 1` and `heads` is `lastHead - firstHead + 1`.
 `position(n)` is `n`, or entry `n` of the mapping's sector skew table: soft-interleaved formats, as Apple II DOS 3.3 and ProDOS or CP/M, number the sectors of a track in an order that is not their IDs', and their addresses follow that order.
+A mapping covers the sector IDs `firstSectorId` to `firstSectorId + sectorsPerTrack - 1`, or, with a skew table, the IDs of the table's entries that are not holes.
+
+Some systems record the same head in the IDs of both sides, or swap them.
+A mapping's flags say which ID fields it does not check:
+
+[cols="1,2,5",options="header"]
+|===
+| Value | Name | Meaning
+| `0x01` | `AnyIdCylinder` | The ID cylinder of the sectors is not checked.
+| `0x02` | `AnyIdHead` | The ID head of the sectors is not checked.
+|===
 In the `User` region the address is the sector address.
 In the `Overflow` region it is relative to the overflow area: the sector address is the number of user sectors plus the address.
 
@@ -47,10 +59,10 @@ Several mappings describe zoned formats (Apple 400K and 800K, Commodore 1541), d
 A set of mappings is valid only if:
 
 * it has at most 255 mappings;
-* every mapping is well formed: `firstCylinder` ≤ `lastCylinder`, `firstHead` ≤ `lastHead`, `sectorsPerTrack` and `sectorSize` not 0, `firstSectorId + sectorsPerTrack - 1` ≤ 65535, a known region and order, `sizeCode` ≤ 7, reserved bytes 0, and addresses that fit in 64 bits;
-* no track, head and sector ID is covered by two mappings, whatever their regions;
+* every mapping is well formed: `firstCylinder` ≤ `lastCylinder`, `firstHead` ≤ `lastHead`, `sectorsPerTrack` and `sectorSize` not 0, `firstSectorId + sectorsPerTrack - 1` ≤ 65535, a known region and order, `sizeCode` ≤ 7, known flags, reserved bytes 0, and addresses that fit in 64 bits;
+* no track, head and sector ID is spanned by two mappings, whatever their regions: a mapping with a skew table spans the IDs of all its entries;
 * within each region, the addresses form one run from 0, without gaps or overlaps;
-* a mapping that names a skew table names one that exists, with as many entries as the mapping has sectors per track.
+* a mapping that names a skew table names one that exists, with as many positions as the mapping has sectors per track, and the ID of its last entry is at most 65535.
 
 The number of user sectors is the end of the `User` run, when there is one.
 The overflow area holds at least the `Overflow` run, followed by the loose addresses.
@@ -101,7 +113,8 @@ typedef struct TrackLayoutMapping
     uint8_t  order;            ///< 0 = Interleaved, 1 = SidesSequential, 2 = SidesSerpentine.
     uint8_t  sizeCode;         ///< Expected size code (N) of the sectors.
     uint8_t  skewTable;        ///< Sector skew table, from 1; 0 for none.
-    uint8_t  reserved[6];      ///< Reserved, must be 0.
+    uint8_t  flags;            ///< ID fields not checked: 0x01 = cylinder, 0x02 = head.
+    uint8_t  reserved[5];      ///< Reserved, must be 0.
 } TrackLayoutMapping;          // 32 bytes
 
 ===== Sector skew tables
@@ -109,13 +122,13 @@ typedef struct TrackLayoutMapping
 [source,c]
 typedef struct TrackLayoutSkewTable
 {
-    uint16_t entries;    ///< Number of positions; 0 for a table number not used.
+    uint16_t entries;    ///< Number of entries; 0 for a table number not used.
     uint16_t reserved0;  ///< Reserved, must be 0.
     uint32_t reserved1;  ///< Reserved, must be 0.
 } TrackLayoutSkewTable;  // 8 bytes, followed by uint16_t positions[entries], zero padded to a multiple of 4 entries
 
-Entry `n` is the position in its track of sector ID `firstSectorId + n` of the mappings that use the table.
-The entries are a permutation of `0` to `entries - 1`.
+Entry `n` is the position in its track of sector ID `firstSectorId + n` of the mappings that use the table, or `0xFFFF`, a hole, for a sector ID the format does not have: some formats leave gaps among their sector IDs, as five sectors with IDs 1 to 4 and 9.
+The entries that are not holes are the table's positions, a permutation of `0` to their number minus 1.
 
 ===== Tracks
 

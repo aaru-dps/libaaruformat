@@ -143,5 +143,5 @@ An image has user data, flux data, or both: the deduplication table of type `Use
 | 2.0dk
 | Draft
 | Natalia Portillo
-| Define the floppy track layout block, its address mappings, sector skew tables and the floppy encodings.
+| Define the floppy track layout block, its address mappings and their flags, sector skew tables and the floppy encodings.
 |===

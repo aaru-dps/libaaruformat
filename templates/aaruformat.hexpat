@@ -1287,6 +1287,14 @@ enum FloppyTrackOrder : u8
     SidesSerpentine = 2
 };
 
+// Positions 0xFFFF of a sector skew table are holes: sector IDs the format does not have
+bitfield FloppyMappingFlags
+{
+    anyIdCylinder : 1;
+    anyIdHead     : 1;
+    reserved      : 6;
+};
+
 bitfield FloppyTrackFlags
 {
     complete     : 1;
@@ -1326,7 +1334,8 @@ struct TrackLayoutMapping
     FloppyTrackOrder    order;
     u8                  sizeCode;
     u8                  skewTable;
-    u8                  reserved[6];
+    FloppyMappingFlags  flags;
+    u8                  reserved[5];
 };
 
 struct TrackLayoutSkewTable
