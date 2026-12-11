@@ -198,7 +198,8 @@ typedef enum
     DataStreamPayloadBlock =
         0x4C505344,  ///< Block containing compressed data stream payload (e.g., flux data, bitstreams).
     ErasureCodingMapBlock = 0x424D4345,  ///< Block containing erasure coding stripe map and recovery metadata.
-    TwinSectorTable       = 0x42545754   ///< Block listing twin sectors (several physical sectors sharing one address).
+    TwinSectorTable       = 0x42545754,  ///< Block listing twin sectors (several physical sectors sharing one address).
+    TrackLayoutBlock      = 0x594C4B54   ///< Block listing the physical layout of floppy tracks.
 } BlockType;
 
 /**
@@ -333,6 +334,7 @@ typedef enum
 {
     AARU_FEATURE_ROCOMPAT_ERASURE      = 0x1,  ///< Image contains erasure coding parity blocks and recovery metadata.
     AARU_FEATURE_ROCOMPAT_TWIN_SECTORS = 0x2,  ///< Image contains a twin sector table (TWTB).
+    AARU_FEATURE_ROCOMPAT_TRACK_LAYOUT = 0x4,  ///< Image contains a floppy track layout (TKLY).
 } FeaturesCompatibleRo;
 
 /**

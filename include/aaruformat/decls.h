@@ -28,6 +28,7 @@
 #include "simd.h"
 #include "structs/optical.h"
 #include "structs/twin.h"
+#include "structs/track_layout.h"
 
 #ifdef __cplusplus
 #define EXTERNC extern "C"

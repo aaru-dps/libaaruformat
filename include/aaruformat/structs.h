@@ -43,6 +43,7 @@
 #include "structs/flux.h"
 #include "structs/erasure.h"
 #include "structs/twin.h"
+#include "structs/track_layout.h"
 
 #endif  // LIBAARUFORMAT_STRUCTS_H
 

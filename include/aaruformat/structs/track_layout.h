@@ -1,0 +1,184 @@
+/*
+ * This file is part of the Aaru Data Preservation Suite.
+ * Copyright (c) 2019-2026 Natalia Portillo.
+ *
+ * This library is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU Lesser General Public License as
+ * published by the Free Software Foundation; either version 2.1 of the
+ * License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful, but
+ * WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, see <http://www.gnu.org/licenses/>.
+ */
+
+/**
+ * @file track_layout.h
+ * @brief On-disk structures of the floppy track layout block (TKLY) and the public records of its API.
+ *
+ * The user data DDT addresses sectors linearly. A floppy is addressed by physical track, head and subtrack, and each
+ * track holds whatever sector IDs were formatted on it. The track layout records, for every track, its sectors in
+ * physical order: the ID field as recorded, the per-sector flags and where the sector's data lives in the DDT.
+ *
+ * A small table of address mappings gives sectors fixed addresses ("these tracks, heads and sector IDs map to this run
+ * of addresses"), either among the user sectors or in the overflow area. Sectors no mapping covers get the next free
+ * overflow address, and repeated IDs are twins of the first occurrence.
+ *
+ * Payload layout (compressed as a whole):
+ * @code
+ *   TrackLayoutMapping mappings[header.mappings];
+ *   TrackLayoutTrack   tracks[header.tracks];     // sorted by head, track and subtrack
+ *   TrackLayoutSector  sectors[header.sectors];   // each track's sectors, in physical order
+ * @endcode
+ *
+ * Every structure is packed and has its fields at naturally aligned offsets, and its size is a multiple of 8, so
+ * arrays of them are aligned too.
+ */
+
+#ifndef LIBAARUFORMAT_TRACK_LAYOUT_H
+#define LIBAARUFORMAT_TRACK_LAYOUT_H
+
+#include <stdint.h>
+
+#pragma pack(push, 1)
+
+/**
+ * @struct TrackLayoutHeader
+ * @brief Header of the track layout block (`TKLY`). 56 bytes.
+ */
+typedef struct TrackLayoutHeader
+{
+    uint32_t identifier;   ///< BlockType::TrackLayoutBlock ("TKLY").
+    uint16_t compression;  ///< CompressionType of the payload (None, Lzma or Zstd).
+    uint8_t  mappings;     ///< Number of TrackLayoutMapping entries.
+    uint8_t  reserved;     ///< Must be 0.
+    uint32_t tracks;       ///< Number of TrackLayoutTrack entries.
+    uint32_t reserved2;    ///< Must be 0.
+    uint64_t sectors;      ///< Number of TrackLayoutSector entries.
+    uint64_t cmpLength;    ///< Compressed payload length (includes LZMA properties when Lzma).
+    uint64_t length;       ///< Uncompressed payload length.
+    uint64_t cmpCrc64;     ///< CRC64-ECMA of the compressed payload.
+    uint64_t crc64;        ///< CRC64-ECMA of the uncompressed payload.
+} TrackLayoutHeader;
+
+/**
+ * @struct TrackLayoutMapping
+ * @brief An address mapping: gives the sectors of a range of tracks and heads fixed addresses. 32 bytes.
+ *
+ * Also the public type taken and returned by aaruf_set_floppy_mappings() and aaruf_get_floppy_mappings().
+ * @code
+ *   ordinal = order == Interleaved     ? (track - firstCylinder) * heads + (head - firstHead)
+ *           : order == SidesSequential ? (head - firstHead) * cylinders + (track - firstCylinder)
+ *           : as SidesSequential (SidesSerpentine), but odd heads count from lastCylinder down
+ *   address = firstLba + ordinal * sectorsPerTrack + (idSector - firstSectorId)
+ * @endcode
+ * In the User region the address is the LBA. In the Overflow region it is relative to the overflow area, and the
+ * ordinary API reads it as LBA (user sectors + address).
+ */
+typedef struct TrackLayoutMapping
+{
+    uint64_t firstLba;         ///< First address, relative to the mapping's region.
+    uint32_t sectorSize;       ///< Bytes of user data of each sector, without tags.
+    uint16_t firstCylinder;    ///< First physical track covered.
+    uint16_t lastCylinder;     ///< Last physical track covered.
+    uint8_t  firstHead;        ///< First head covered.
+    uint8_t  lastHead;         ///< Last head covered.
+    uint16_t sectorsPerTrack;  ///< Sector IDs per track the mapping covers.
+    uint16_t firstSectorId;    ///< Sector ID of the first sector: 1 for IBM, 0 for Apple and Amiga, or any other.
+    uint8_t  region;           ///< FloppyMappingRegion.
+    uint8_t  order;            ///< FloppyTrackOrder.
+    uint8_t  sizeCode;         ///< Expected N (size code) of the sectors.
+    uint8_t  reserved[7];      ///< Must be 0.
+} TrackLayoutMapping;
+
+/**
+ * @struct TrackLayoutTrack
+ * @brief One physical track. 32 bytes.
+ */
+typedef struct TrackLayoutTrack
+{
+    uint64_t firstSector;   ///< Index of the track's first TrackLayoutSector.
+    uint32_t head;          ///< Physical head.
+    uint16_t track;         ///< Physical track (cylinder, or whole step).
+    uint8_t  subtrack;      ///< Quarter or half step, 0 normally.
+    uint8_t  reserved0;     ///< Must be 0.
+    uint16_t encoding;      ///< FloppyEncoding.
+    uint16_t flags;         ///< FloppyTrackFlags.
+    uint16_t sectorCount;   ///< Number of TrackLayoutSector entries of the track.
+    uint16_t dataRateKbps;  ///< Controller data rate in kbit/s (FM SD 125, MFM DD 250, HD 500…); 0 = unknown.
+    uint16_t rpm;           ///< Rotation speed; 0 = unknown.
+    uint16_t reserved1;     ///< Must be 0.
+    uint32_t reserved2;     ///< Must be 0.
+} TrackLayoutTrack;
+
+/**
+ * @struct TrackLayoutSector
+ * @brief One physical sector of a track, in physical order. 32 bytes.
+ */
+typedef struct TrackLayoutSector
+{
+    uint64_t ddtIndex;       ///< Internal DDT index (negative offset applied); UINT64_MAX = no data field.
+    uint32_t bitOffset;      ///< ID field, in cells from the index in the track's bitstream; 0 = unknown.
+    uint32_t dataBitOffset;  ///< Data field, same reference; 0 = unknown.
+    uint16_t idCylinder;     ///< Cylinder of the ID field as recorded.
+    uint16_t idSector;       ///< Sector number (R) of the ID field.
+    uint16_t twinIndex;      ///< 0 = the DDT entry itself, n = twin #n.
+    uint16_t flags;          ///< FloppySectorFlags.
+    uint8_t  idHead;         ///< Head of the ID field as recorded.
+    uint8_t  idSizeCode;     ///< Size code (N) of the ID field as recorded.
+    uint8_t  idFormat;       ///< Extra ID byte of the encoding (Sony GCR format byte, Amiga format byte), else 0.
+    uint8_t  reserved0;      ///< Must be 0.
+    uint16_t encoding;       ///< FloppyEncoding of the sector; 0 = the track's. Set only on Mixed tracks.
+    uint16_t reserved1;      ///< Must be 0.
+} TrackLayoutSector;
+
+/**
+ * @struct FloppyTrackInfo
+ * @brief A physical track as the API takes and returns it. 24 bytes.
+ */
+typedef struct FloppyTrackInfo
+{
+    uint32_t head;          ///< Physical head.
+    uint16_t track;         ///< Physical track.
+    uint8_t  subtrack;      ///< Quarter or half step, 0 normally.
+    uint8_t  reserved0;     ///< Must be 0.
+    uint16_t encoding;      ///< FloppyEncoding.
+    uint16_t flags;         ///< FloppyTrackFlags.
+    uint16_t sectorCount;   ///< Number of sectors; output only, writes take the count as a parameter.
+    uint16_t dataRateKbps;  ///< Controller data rate in kbit/s; 0 = unknown.
+    uint16_t rpm;           ///< Rotation speed; 0 = unknown.
+    uint16_t reserved1;     ///< Must be 0.
+    uint32_t reserved2;     ///< Must be 0.
+} FloppyTrackInfo;
+
+/**
+ * @struct FloppySectorInfo
+ * @brief A physical sector as the API takes and returns it. 48 bytes.
+ */
+typedef struct FloppySectorInfo
+{
+    uint64_t sectorAddress;  ///< Address for the ordinary API, overflow ones included; output only.
+    uint32_t length;         ///< Bytes of data (long length for the _long functions); 0 = no data.
+    uint32_t offset;         ///< Offset of the sector's data in the track buffer (whole-track functions only).
+    uint32_t bitOffset;      ///< ID field, in cells from the index; 0 = unknown.
+    uint32_t dataBitOffset;  ///< Data field, in cells from the index; 0 = unknown.
+    uint32_t twinIndex;      ///< 0 = the DDT entry itself, n = twin #n; output only.
+    uint16_t idCylinder;     ///< Cylinder of the ID field as recorded.
+    uint16_t idSector;       ///< Sector number (R) of the ID field.
+    uint16_t flags;          ///< FloppySectorFlags.
+    uint16_t encoding;       ///< FloppyEncoding of the sector; 0 = the track's.
+    uint8_t  idHead;         ///< Head of the ID field as recorded.
+    uint8_t  idSizeCode;     ///< Size code (N) of the ID field as recorded.
+    uint8_t  idFormat;       ///< Extra ID byte of the encoding, else 0.
+    uint8_t  status;         ///< SectorStatus (twin #0's real one, never SectorStatusTwin).
+    uint8_t  addressKind;    ///< FloppyAddressKind; output only.
+    uint8_t  reserved[7];    ///< Must be 0.
+} FloppySectorInfo;
+
+#pragma pack(pop)
+
+#endif  // LIBAARUFORMAT_TRACK_LAYOUT_H
