@@ -13,6 +13,7 @@
 //   1.1 2020-02-29 Natalia Portillo: Rebranding
 //   1.2 2020-03-04 Natalia Portillo: Add version 2 index
 //   1.3 2026-11-25 Natalia Portillo: Add twin sector table
+//   1.4 2026-12-11 Natalia Portillo: Add floppy track layout
 //------------------------------------------------
 
 #define DIC_MAGIC 0x544D52464D434944
@@ -765,7 +766,8 @@ enum <uint> BlockType
     CompactDiscIndexesBlock      = 0x58494443,
     AaruMetadataJsonBlock        = 0x444D534A,
     ErasureCodingMapBlock        = 0x424D4345,
-    TwinSectorTable              = 0x42545754
+    TwinSectorTable              = 0x42545754,
+    TrackLayoutBlock             = 0x594C4B54
 };
 
 enum <byte> TrackType
@@ -856,7 +858,8 @@ typedef enum<uint64> {
 
 typedef enum<uint64> {
     AARU_FEATURE_ROCOMPAT_ERASURE      = 0x1,
-    AARU_FEATURE_ROCOMPAT_TWIN_SECTORS = 0x2
+    AARU_FEATURE_ROCOMPAT_TWIN_SECTORS = 0x2,
+    AARU_FEATURE_ROCOMPAT_TRACK_LAYOUT = 0x4
 } FeaturesCompatibleRo <edit=flags>;
 
 typedef struct
@@ -1231,6 +1234,135 @@ typedef struct
         ubyte payload[cmpLength];
 } TwinSectorTableHeader;
 
+enum <ushort> FloppyEncoding
+{
+    FloppyEncodingUnknown      = 0,
+    FloppyEncodingFm           = 1,
+    FloppyEncodingMfm          = 2,
+    FloppyEncodingAmigaMfm     = 3,
+    FloppyEncodingM2fmIntel    = 4,
+    FloppyEncodingM2fmDec      = 5,
+    FloppyEncodingAppleGcr53   = 6,
+    FloppyEncodingAppleGcr62   = 7,
+    FloppyEncodingSonyGcr      = 8,
+    FloppyEncodingCommodoreGcr = 9,
+    FloppyEncodingVictorGcr    = 10,
+    FloppyEncodingBrotherGcr   = 11,
+    FloppyEncodingEmuFm        = 12,
+    FloppyEncodingArburgSys    = 13,
+    FloppyEncodingArburgData   = 14,
+    FloppyEncodingMixed        = 15
+};
+
+enum <ubyte> FloppyMappingRegion
+{
+    FloppyMappingRegionUser     = 0,
+    FloppyMappingRegionOverflow = 1
+};
+
+enum <ubyte> FloppyTrackOrder
+{
+    FloppyTrackOrderInterleaved     = 0,
+    FloppyTrackOrderSidesSequential = 1,
+    FloppyTrackOrderSidesSerpentine = 2
+};
+
+typedef enum <ushort> {
+    FloppyTrackComplete     = 0x0001,
+    FloppyTrackUnformatted  = 0x0002,
+    FloppyTrackMapped       = 0x0004,
+    FloppyTrackLongTrack    = 0x0008,
+    FloppyTrackLogicalOrder = 0x0010,
+    FloppyTrackHardSectored = 0x0020
+} FloppyTrackFlags <edit=flags>;
+
+typedef enum <ushort> {
+    FloppySectorDeletedMark    = 0x0001,
+    FloppySectorIdCrcError     = 0x0002,
+    FloppySectorDataCrcError   = 0x0004,
+    FloppySectorNoDataField    = 0x0008,
+    FloppySectorNoIdField      = 0x0010,
+    FloppySectorWeak           = 0x0020,
+    FloppySectorIdMismatch     = 0x0040,
+    FloppySectorNoSizeCode     = 0x0080,
+    FloppySectorDataWrapsIndex = 0x0100
+} FloppySectorFlags <edit=flags>;
+
+typedef struct
+{
+    uint64              firstLba;
+    uint                sectorSize;
+    uint16              firstCylinder;
+    uint16              lastCylinder;
+    ubyte               firstHead;
+    ubyte               lastHead;
+    uint16              sectorsPerTrack;
+    uint16              firstSectorId;
+    FloppyMappingRegion region;
+    FloppyTrackOrder    order;
+    ubyte               sizeCode;
+    ubyte               reserved[7];
+} TrackLayoutMapping;
+
+typedef struct
+{
+    uint64           firstSector;
+    uint             head;
+    uint16           track;
+    ubyte            subtrack;
+    ubyte            reserved0;
+    FloppyEncoding   encoding;
+    FloppyTrackFlags flags;
+    uint16           sectorCount;
+    uint16           dataRateKbps;
+    uint16           rpm;
+    uint16           reserved1;
+    uint             reserved2;
+} TrackLayoutTrack;
+
+typedef struct
+{
+    uint64            ddtIndex;
+    uint              bitOffset;
+    uint              dataBitOffset;
+    uint16            idCylinder;
+    uint16            idSector <format=hex>;
+    uint16            twinIndex;
+    FloppySectorFlags flags;
+    ubyte             idHead;
+    ubyte             idSizeCode;
+    ubyte             idFormat <format=hex>;
+    ubyte             reserved0;
+    FloppyEncoding    encoding;
+    uint16            reserved1;
+} TrackLayoutSector;
+
+typedef struct
+{
+    BlockType       identifier;
+    CompressionType compression;
+    ubyte           mappings;
+    ubyte           reserved;
+    uint            tracks;
+    uint            reserved2;
+    uint64          sectors;
+    uint64          cmpLength;
+    uint64          length;
+    uint64          cmpCrc64 <format=hex>;
+    uint64          crc64 <format=hex>;
+    if(compression == None)
+    {
+        if(mappings > 0)
+            TrackLayoutMapping trackMappings[mappings];
+        if(tracks > 0)
+            TrackLayoutTrack trackEntries[tracks];
+        if(sectors > 0)
+            TrackLayoutSector sectorEntries[sectors] <optimize=true>;
+    }
+    else
+        ubyte payload[cmpLength];
+} TrackLayoutHeader;
+
 typedef struct
 {
     uint16 track;
@@ -1391,6 +1523,9 @@ for(i = 0; i < index.entries; i++)
             break;
         case TwinSectorTable:
             TwinSectorTableHeader twinSectors;
+            break;
+        case TrackLayoutBlock:
+            TrackLayoutHeader trackLayout;
             break;
     }
 }
