@@ -120,6 +120,7 @@ add_executable(tests_run
     hash_map.cpp
     twin_sectors.cpp
     floppy_tags.cpp
+    track_layout.cpp
     multilevel_ddt.cpp
     flush_checkpoint.cpp
     sector_tags.cpp

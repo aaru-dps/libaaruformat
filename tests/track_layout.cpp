@@ -1,0 +1,913 @@
+/*
+ * This file is part of the Aaru Data Preservation Suite.
+ * Copyright (c) 2019-2026 Natalia Portillo.
+ *
+ * This library is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU Lesser General Public License as
+ * published by the Free Software Foundation; either version 2.1 of the
+ * License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful, but
+ * WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, see <http://www.gnu.org/licenses/>.
+ */
+
+/**
+ * @file track_layout.cpp
+ * @brief Floppy track layout: address mappings and their validation, physical track writes and reads, records of
+ *        sectors written by address, the overflow area growing, and the track layout block on disk.
+ */
+
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+#include "../include/aaruformat.h"
+#include "gtest/gtest.h"
+
+namespace
+{
+const char *kOptions = "deduplicate=false;compress=false";
+
+std::vector<uint8_t> Pattern(const size_t length, const uint8_t seed)
+{
+    std::vector<uint8_t> data(length);
+    for(size_t i = 0; i < length; i++) data[i] = static_cast<uint8_t>(seed + i * 7);
+    return data;
+}
+
+void *Create(const char *filename, const uint32_t media_type, const uint64_t sectors, const uint64_t overflow = 0,
+             const char *options = kOptions)
+{
+    return aaruf_create(filename, media_type, 512, sectors, 0, overflow, options,
+                        reinterpret_cast<const uint8_t *>("gtest"), 5, 0, 0, false);
+}
+
+TrackLayoutMapping Mapping(const uint64_t first_lba, const uint8_t region, const uint16_t first_cylinder,
+                           const uint16_t last_cylinder, const uint8_t first_head, const uint8_t last_head,
+                           const uint16_t sectors_per_track, const uint16_t first_sector_id,
+                           const uint32_t sector_size = 512, const uint8_t size_code = 2)
+{
+    TrackLayoutMapping mapping;
+    memset(&mapping, 0, sizeof(mapping));
+    mapping.firstLba        = first_lba;
+    mapping.region          = region;
+    mapping.firstCylinder   = first_cylinder;
+    mapping.lastCylinder    = last_cylinder;
+    mapping.firstHead       = first_head;
+    mapping.lastHead        = last_head;
+    mapping.sectorsPerTrack = sectors_per_track;
+    mapping.firstSectorId   = first_sector_id;
+    mapping.sectorSize      = sector_size;
+    mapping.sizeCode        = size_code;
+    return mapping;
+}
+
+FloppySectorInfo Sector(const uint16_t cylinder, const uint8_t head, const uint16_t id, const uint8_t size_code,
+                        const uint16_t flags, const uint8_t status, const uint32_t offset, const uint32_t length)
+{
+    FloppySectorInfo sector;
+    memset(&sector, 0, sizeof(sector));
+    sector.idCylinder = cylinder;
+    sector.idHead     = head;
+    sector.idSector   = id;
+    sector.idSizeCode = size_code;
+    sector.flags      = flags;
+    sector.status     = status;
+    sector.offset     = offset;
+    sector.length     = length;
+    return sector;
+}
+
+FloppyTrackInfo Track(const uint32_t head, const uint16_t track, const uint16_t encoding = kFloppyEncodingMfm,
+                      const uint16_t flags = kFloppyTrackComplete, const uint16_t rate = 250)
+{
+    FloppyTrackInfo info;
+    memset(&info, 0, sizeof(info));
+    info.head         = head;
+    info.track        = track;
+    info.encoding     = encoding;
+    info.flags        = flags;
+    info.dataRateKbps = rate;
+    return info;
+}
+
+std::vector<FloppySectorInfo> Layout(void *ctx, const uint32_t head, const uint16_t track, FloppyTrackInfo *info)
+{
+    size_t count = 0;
+    if(aaruf_get_floppy_track_layout(ctx, head, track, 0, info, nullptr, &count) != AARUF_ERROR_BUFFER_TOO_SMALL)
+        return {};
+
+    std::vector<FloppySectorInfo> sectors(count);
+    EXPECT_EQ(aaruf_get_floppy_track_layout(ctx, head, track, 0, info, sectors.data(), &count), AARUF_STATUS_OK);
+    return sectors;
+}
+
+std::vector<uint8_t> ReadSector(void *ctx, const uint64_t address, uint8_t *status, int32_t *res)
+{
+    std::vector<uint8_t> data(512);
+    uint32_t             length = 512;
+    *res                        = aaruf_read_sector(ctx, address, false, data.data(), &length, status);
+    data.resize(*res == AARUF_STATUS_OK ? length : 0);
+    return data;
+}
+
+/// The track of the design's example: sectors 1 to 9 with a repeated 5, a sector 0xF7, a deleted sector, an ID with
+/// no data and data with no ID. Returns the data each slot was written with.
+std::vector<std::vector<uint8_t>> WriteProtectedTrack(void *ctx)
+{
+    std::vector<FloppySectorInfo>     sectors;
+    std::vector<std::vector<uint8_t>> contents;
+    std::vector<uint8_t>              data;
+
+    auto add = [&](const FloppySectorInfo &sector, const uint8_t seed) {
+        FloppySectorInfo copy = sector;
+        if(copy.length > 0)
+        {
+            const auto bytes = Pattern(copy.length, seed);
+            copy.offset      = static_cast<uint32_t>(data.size());
+            data.insert(data.end(), bytes.begin(), bytes.end());
+            contents.push_back(bytes);
+        }
+        else
+            contents.emplace_back();
+        sectors.push_back(copy);
+    };
+
+    for(uint16_t r = 1; r <= 5; r++) add(Sector(5, 0, r, 2, 0, SectorStatusDumped, 0, 512), static_cast<uint8_t>(r));
+    add(Sector(5, 0, 5, 2, kFloppySectorDataCrcError, SectorStatusErrored, 0, 512), 0x55);
+    add(Sector(5, 0, 6, 2, 0, SectorStatusDumped, 0, 512), 6);
+    add(Sector(5, 0, 7, 2, 0, SectorStatusDumped, 0, 512), 7);
+    add(Sector(5, 0, 0xF7, 6, kFloppySectorDataCrcError, SectorStatusErrored, 0, 512), 0xF7);
+    add(Sector(5, 0, 8, 2, kFloppySectorDeletedMark, SectorStatusDumped, 0, 512), 8);
+    add(Sector(5, 0, 9, 2, kFloppySectorNoDataField, SectorStatusNotDumped, 0, 0), 9);
+    add(Sector(0, 0, 0, 2, kFloppySectorNoIdField | kFloppySectorIdMismatch, SectorStatusDumped, 0, 512), 0x99);
+
+    const FloppyTrackInfo info = Track(0, 5);
+    EXPECT_EQ(aaruf_write_floppy_track(ctx, &info, sectors.data(), sectors.size(), data.data(), data.size()),
+              AARUF_STATUS_OK);
+
+    return contents;
+}
+
+/// DOS 360K with a formatted cylinder 40 in the overflow area: the design's example.
+const TrackLayoutMapping kDos360[2] = {Mapping(0, kFloppyMappingRegionUser, 0, 39, 0, 1, 9, 1),
+                                       Mapping(0, kFloppyMappingRegionOverflow, 40, 40, 0, 1, 9, 1)};
+}  // namespace
+
+class TrackLayoutFixture : public testing::Test
+{
+};
+
+/// The structures other languages pass as they are keep their sizes.
+TEST_F(TrackLayoutFixture, StructureSizes)
+{
+    EXPECT_EQ(sizeof(TrackLayoutHeader), 56u);
+    EXPECT_EQ(sizeof(TrackLayoutMapping), 32u);
+    EXPECT_EQ(sizeof(TrackLayoutTrack), 32u);
+    EXPECT_EQ(sizeof(TrackLayoutSector), 32u);
+    EXPECT_EQ(sizeof(FloppyTrackInfo), 24u);
+    EXPECT_EQ(sizeof(FloppySectorInfo), 48u);
+    EXPECT_EQ(offsetof(FloppySectorInfo, idCylinder), 28u);
+    EXPECT_EQ(offsetof(FloppySectorInfo, status), 39u);
+    EXPECT_EQ(offsetof(FloppySectorInfo, addressKind), 40u);
+}
+
+/// Every rule of the mapping validation rejects the whole set and keeps the mappings set before.
+TEST_F(TrackLayoutFixture, MappingValidation)
+{
+    const char *kFilename = "test_track_layout_mappings.aif";
+    void       *ctx       = Create(kFilename, DOS_525_DS_DD_9, 720);
+    ASSERT_NE(ctx, nullptr);
+
+    ASSERT_EQ(aaruf_set_floppy_mappings(ctx, kDos360, 2), AARUF_STATUS_OK);
+
+    const TrackLayoutMapping good = Mapping(0, kFloppyMappingRegionUser, 0, 39, 0, 1, 9, 1);
+
+    // Physical overlap: tracks 39 and 40 both covered by the user mappings
+    TrackLayoutMapping overlap[2] = {good, Mapping(720, kFloppyMappingRegionUser, 39, 40, 0, 1, 9, 1)};
+    EXPECT_EQ(aaruf_set_floppy_mappings(ctx, overlap, 2), AARUF_ERROR_INVALID_FLOPPY_MAPPING);
+
+    // Address overlap
+    TrackLayoutMapping addresses[2] = {good, Mapping(700, kFloppyMappingRegionUser, 40, 41, 0, 1, 9, 1)};
+    EXPECT_EQ(aaruf_set_floppy_mappings(ctx, addresses, 2), AARUF_ERROR_INVALID_FLOPPY_MAPPING);
+
+    // A gap
+    TrackLayoutMapping gap[2] = {good, Mapping(721, kFloppyMappingRegionUser, 40, 41, 0, 1, 9, 1)};
+    EXPECT_EQ(aaruf_set_floppy_mappings(ctx, gap, 2), AARUF_ERROR_INVALID_FLOPPY_MAPPING);
+
+    // A run that does not start at 0
+    TrackLayoutMapping late = Mapping(10, kFloppyMappingRegionUser, 0, 39, 0, 1, 9, 1);
+    EXPECT_EQ(aaruf_set_floppy_mappings(ctx, &late, 1), AARUF_ERROR_INVALID_FLOPPY_MAPPING);
+
+    // Last sector ID past 65535
+    TrackLayoutMapping ids = Mapping(0, kFloppyMappingRegionUser, 0, 0, 0, 0, 10, 65530);
+    EXPECT_EQ(aaruf_set_floppy_mappings(ctx, &ids, 1), AARUF_ERROR_INVALID_FLOPPY_MAPPING);
+
+    // Reserved bytes, inverted ranges, empty tracks, unknown region and order, size code
+    TrackLayoutMapping bad = good;
+    bad.reserved[3]        = 1;
+    EXPECT_EQ(aaruf_set_floppy_mappings(ctx, &bad, 1), AARUF_ERROR_INVALID_FLOPPY_MAPPING);
+    bad              = good;
+    bad.lastCylinder = 0;
+    bad.firstCylinder = 1;
+    EXPECT_EQ(aaruf_set_floppy_mappings(ctx, &bad, 1), AARUF_ERROR_INVALID_FLOPPY_MAPPING);
+    bad                 = good;
+    bad.sectorsPerTrack = 0;
+    EXPECT_EQ(aaruf_set_floppy_mappings(ctx, &bad, 1), AARUF_ERROR_INVALID_FLOPPY_MAPPING);
+    bad        = good;
+    bad.region = 2;
+    EXPECT_EQ(aaruf_set_floppy_mappings(ctx, &bad, 1), AARUF_ERROR_INVALID_FLOPPY_MAPPING);
+    bad       = good;
+    bad.order = 3;
+    EXPECT_EQ(aaruf_set_floppy_mappings(ctx, &bad, 1), AARUF_ERROR_INVALID_FLOPPY_MAPPING);
+    bad          = good;
+    bad.sizeCode = 8;
+    EXPECT_EQ(aaruf_set_floppy_mappings(ctx, &bad, 1), AARUF_ERROR_INVALID_FLOPPY_MAPPING);
+
+    // The mappings set before are kept
+    TrackLayoutMapping kept[2];
+    size_t             count = 2;
+    ASSERT_EQ(aaruf_get_floppy_mappings(ctx, kept, &count), AARUF_STATUS_OK);
+    ASSERT_EQ(count, 2u);
+    EXPECT_EQ(memcmp(kept, kDos360, sizeof(kDos360)), 0);
+
+    // Once a sector is written only the same mappings are accepted
+    const auto data = Pattern(512, 1);
+    ASSERT_EQ(aaruf_write_sector(ctx, 0, false, data.data(), SectorStatusDumped, 512), AARUF_STATUS_OK);
+    EXPECT_EQ(aaruf_set_floppy_mappings(ctx, &good, 1), AARUF_ERROR_INVALID_FLOPPY_MAPPING);
+    EXPECT_EQ(aaruf_set_floppy_mappings(ctx, kDos360, 2), AARUF_STATUS_OK);
+
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    // A resumed writer can set the same mappings again
+    ctx = aaruf_open(kFilename, true, kOptions);
+    ASSERT_NE(ctx, nullptr);
+    EXPECT_EQ(aaruf_set_floppy_mappings(ctx, kDos360, 2), AARUF_STATUS_OK);
+    EXPECT_EQ(aaruf_set_floppy_mappings(ctx, &good, 1), AARUF_ERROR_INVALID_FLOPPY_MAPPING);
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}
+
+/// The mappings size the image: user sectors where the user mappings end, overflow for the overflow mappings.
+TEST_F(TrackLayoutFixture, MappingsSizeTheImage)
+{
+    const char *kFilename = "test_track_layout_sizes.aif";
+    void       *ctx       = Create(kFilename, DOS_35_HD, 100);
+    ASSERT_NE(ctx, nullptr);
+
+    const TrackLayoutMapping mappings[2] = {Mapping(0, kFloppyMappingRegionUser, 0, 79, 0, 1, 18, 1),
+                                            Mapping(0, kFloppyMappingRegionOverflow, 80, 83, 0, 1, 18, 1)};
+    ASSERT_EQ(aaruf_set_floppy_mappings(ctx, mappings, 2), AARUF_STATUS_OK);
+
+    ImageInfo info;
+    ASSERT_EQ(aaruf_get_image_info(ctx, &info), AARUF_STATUS_OK);
+    EXPECT_EQ(info.Sectors, 2880u);
+
+    // The last overflow address the mappings give is writable, and track 83 head 1 sector 18 is it
+    uint64_t address = 0;
+    uint8_t  kind    = 0;
+    ASSERT_EQ(aaruf_floppy_chs_to_address(ctx, 1, 83, 18, &address, &kind), AARUF_STATUS_OK);
+    EXPECT_EQ(address, 2880u + 143u);
+    EXPECT_EQ(kind, kFloppyAddressOverflow);
+
+    const auto data = Pattern(512, 3);
+    EXPECT_EQ(aaruf_write_sector(ctx, address, false, data.data(), SectorStatusDumped, 512), AARUF_STATUS_OK);
+    EXPECT_EQ(aaruf_write_sector(ctx, address + 1, false, data.data(), SectorStatusDumped, 512),
+              AARUF_ERROR_SECTOR_OUT_OF_BOUNDS);
+
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+    ASSERT_EQ(aaruf_get_image_info(ctx, &info), AARUF_STATUS_OK);
+    EXPECT_EQ(info.Sectors, 2880u);
+
+    uint8_t status = 0;
+    int32_t res    = 0;
+    EXPECT_EQ(ReadSector(ctx, 2880 + 143, &status, &res), data);
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}
+
+/// The design's protected track gets exactly the addresses, twins and statuses of its example, and reads back.
+TEST_F(TrackLayoutFixture, ProtectedTrack)
+{
+    const char *kFilename = "test_track_layout_protected.aif";
+    void       *ctx       = Create(kFilename, DOS_525_DS_DD_9, 720);
+    ASSERT_NE(ctx, nullptr);
+    ASSERT_EQ(aaruf_set_floppy_mappings(ctx, kDos360, 2), AARUF_STATUS_OK);
+
+    const auto contents = WriteProtectedTrack(ctx);
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+    EXPECT_EQ(aaruf_verify_image(ctx), AARUF_STATUS_OK);
+
+    FloppyTrackInfo info;
+    const auto      sectors = Layout(ctx, 0, 5, &info);
+    ASSERT_EQ(sectors.size(), 12u);
+    EXPECT_EQ(info.encoding, kFloppyEncodingMfm);
+    EXPECT_EQ(info.dataRateKbps, 250);
+    EXPECT_EQ(info.flags, kFloppyTrackComplete);
+
+    // slot: address, kind, twin, status, flags
+    struct Expected
+    {
+        uint64_t address;
+        uint8_t  kind;
+        uint32_t twin;
+        uint8_t  status;
+        uint16_t flags;
+    };
+    const Expected expected[12] = {
+        {  90,     kFloppyAddressUser, 0,    SectorStatusDumped,                                        0},
+        {  91,     kFloppyAddressUser, 0,    SectorStatusDumped,                                        0},
+        {  92,     kFloppyAddressUser, 0,    SectorStatusDumped,                                        0},
+        {  93,     kFloppyAddressUser, 0,    SectorStatusDumped,                                        0},
+        {  94,     kFloppyAddressUser, 0,    SectorStatusDumped,                                        0},
+        {  94,     kFloppyAddressUser, 1,    SectorStatusErrored,                       kFloppySectorDataCrcError},
+        {  95,     kFloppyAddressUser, 0,    SectorStatusDumped,                                        0},
+        {  96,     kFloppyAddressUser, 0,    SectorStatusDumped,                                        0},
+        { 738, kFloppyAddressOverflow, 0,    SectorStatusErrored,                       kFloppySectorDataCrcError},
+        {  97,     kFloppyAddressUser, 0,    SectorStatusDumped,                        kFloppySectorDeletedMark},
+        {   0,     kFloppyAddressNone, 0, SectorStatusNotDumped,                        kFloppySectorNoDataField},
+        { 739, kFloppyAddressOverflow, 0,    SectorStatusDumped, kFloppySectorNoIdField | kFloppySectorIdMismatch},
+    };
+
+    for(size_t i = 0; i < 12; i++)
+    {
+        EXPECT_EQ(sectors[i].sectorAddress, expected[i].address) << i;
+        EXPECT_EQ(sectors[i].addressKind, expected[i].kind) << i;
+        EXPECT_EQ(sectors[i].twinIndex, expected[i].twin) << i;
+        EXPECT_EQ(sectors[i].status, expected[i].status) << i;
+        EXPECT_EQ(sectors[i].flags, expected[i].flags) << i;
+        EXPECT_EQ(sectors[i].length, contents[i].size()) << i;
+    }
+
+    EXPECT_EQ(sectors[8].idSector, 0xF7);
+    EXPECT_EQ(sectors[8].idSizeCode, 6);
+
+    // Slot reads give each instance's data; the ID with no data field reads as not dumped
+    for(uint32_t slot = 0; slot < 12; slot++)
+    {
+        std::vector<uint8_t> data(512);
+        uint32_t             length = 512;
+        FloppySectorInfo     sector;
+        const int32_t        res = aaruf_read_floppy_sector(ctx, 0, 5, 0, slot, data.data(), &length, &sector);
+
+        if(contents[slot].empty())
+        {
+            EXPECT_EQ(res, AARUF_STATUS_SECTOR_NOT_DUMPED) << slot;
+            EXPECT_EQ(length, 0u) << slot;
+            continue;
+        }
+
+        ASSERT_EQ(res, AARUF_STATUS_OK) << slot;
+        data.resize(length);
+        EXPECT_EQ(data, contents[slot]) << slot;
+    }
+
+    // By address: the first sector 5 is what a controller finds first, sector 9 is not dumped
+    uint8_t status = 0;
+    int32_t res    = 0;
+    EXPECT_EQ(ReadSector(ctx, 94, &status, &res), contents[4]);
+    ReadSector(ctx, 98, &status, &res);
+    EXPECT_EQ(res, AARUF_STATUS_SECTOR_NOT_DUMPED);
+    EXPECT_EQ(ReadSector(ctx, 738, &status, &res), contents[8]);
+    EXPECT_EQ(status, SectorStatusErrored);
+
+    // Finding sectors by ID, and slots by address
+    uint32_t slot = 0;
+    ASSERT_EQ(aaruf_find_floppy_sector(ctx, 0, 5, 0, 5, 1, &slot), AARUF_STATUS_OK);
+    EXPECT_EQ(slot, 5u);
+    EXPECT_EQ(aaruf_find_floppy_sector(ctx, 0, 5, 0, 5, 2, &slot), AARUF_ERROR_SECTOR_NOT_FOUND);
+    EXPECT_EQ(aaruf_find_floppy_sector(ctx, 0, 6, 0, 1, 0, &slot), AARUF_ERROR_TRACK_NOT_FOUND);
+
+    uint32_t head     = 9;
+    uint16_t track    = 0;
+    uint8_t  subtrack = 9;
+    ASSERT_EQ(aaruf_floppy_address_to_slot(ctx, 94, 0, 1, &head, &track, &subtrack, &slot), AARUF_STATUS_OK);
+    EXPECT_EQ(head, 0u);
+    EXPECT_EQ(track, 5u);
+    EXPECT_EQ(subtrack, 0u);
+    EXPECT_EQ(slot, 5u);
+    EXPECT_EQ(aaruf_floppy_address_to_slot(ctx, 94, 0, 2, &head, &track, &subtrack, &slot),
+              AARUF_ERROR_SECTOR_NOT_FOUND);
+
+    // The whole track: both lengths on the size query, then every slot's data in physical order
+    size_t length = 0;
+    size_t count  = 0;
+    ASSERT_EQ(aaruf_read_floppy_track(ctx, 0, 5, 0, nullptr, &length, nullptr, &count), AARUF_ERROR_BUFFER_TOO_SMALL);
+    EXPECT_EQ(length, 11u * 512u);
+    EXPECT_EQ(count, 12u);
+
+    std::vector<uint8_t>          track_data(length);
+    std::vector<FloppySectorInfo> track_sectors(count);
+    ASSERT_EQ(aaruf_read_floppy_track(ctx, 0, 5, 0, track_data.data(), &length, track_sectors.data(), &count),
+              AARUF_STATUS_OK);
+
+    for(size_t i = 0; i < 12; i++)
+        EXPECT_EQ(std::vector<uint8_t>(track_data.begin() + track_sectors[i].offset,
+                                       track_data.begin() + track_sectors[i].offset + track_sectors[i].length),
+                  contents[i])
+            << i;
+
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}
+
+/// Rewriting a track releases what it had and reuses its loose overflow addresses.
+TEST_F(TrackLayoutFixture, RewriteTrack)
+{
+    const char *kFilename = "test_track_layout_rewrite.aif";
+    void       *ctx       = Create(kFilename, DOS_525_DS_DD_9, 720);
+    ASSERT_NE(ctx, nullptr);
+    ASSERT_EQ(aaruf_set_floppy_mappings(ctx, kDos360, 2), AARUF_STATUS_OK);
+
+    WriteProtectedTrack(ctx);
+
+    const auto            data       = Pattern(1024, 0x30);
+    const FloppySectorInfo sectors[2] = {Sector(5, 0, 1, 2, 0, SectorStatusDumped, 0, 512),
+                                         Sector(5, 0, 0xF7, 6, 0, SectorStatusDumped, 512, 512)};
+    const FloppyTrackInfo info       = Track(0, 5);
+    ASSERT_EQ(aaruf_write_floppy_track(ctx, &info, sectors, 2, data.data(), data.size()), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+
+    const auto layout = Layout(ctx, 0, 5, nullptr);
+    ASSERT_EQ(layout.size(), 2u);
+    EXPECT_EQ(layout[1].sectorAddress, 738u);
+
+    // The sectors the new layout no longer has are not dumped, and the twin is gone
+    uint8_t status = 0;
+    int32_t res    = 0;
+    for(uint64_t address : {91ULL, 92ULL, 93ULL, 94ULL, 95ULL, 96ULL, 97ULL, 739ULL})
+    {
+        ReadSector(ctx, address, &status, &res);
+        EXPECT_EQ(res, AARUF_STATUS_SECTOR_NOT_DUMPED) << address;
+    }
+
+    // Not dumped and no longer twinned: no instance at all
+    uint32_t twins = 9;
+    ASSERT_EQ(aaruf_get_sector_twin_count(ctx, 94, false, &twins), AARUF_STATUS_OK);
+    EXPECT_EQ(twins, 0u);
+
+    EXPECT_EQ(ReadSector(ctx, 738, &status, &res), std::vector<uint8_t>(data.begin() + 512, data.end()));
+
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}
+
+/// A skipped sector followed by a repeat of its ID: twin #0 not dumped, twin #1 with data.
+TEST_F(TrackLayoutFixture, RepeatAfterSkippedSector)
+{
+    const char *kFilename = "test_track_layout_skipped.aif";
+    void       *ctx       = Create(kFilename, DOS_525_DS_DD_9, 720);
+    ASSERT_NE(ctx, nullptr);
+    ASSERT_EQ(aaruf_set_floppy_mappings(ctx, kDos360, 2), AARUF_STATUS_OK);
+
+    const auto             data       = Pattern(512, 0x44);
+    const FloppySectorInfo sectors[2] = {Sector(6, 1, 3, 2, 0, SectorStatusNotDumped, 0, 0),
+                                         Sector(6, 1, 3, 2, 0, SectorStatusDumped, 0, 512)};
+    const FloppyTrackInfo  info       = Track(1, 6);
+    ASSERT_EQ(aaruf_write_floppy_track(ctx, &info, sectors, 2, data.data(), data.size()), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+
+    const uint64_t address = (6 * 2 + 1) * 9 + 2;
+    const auto     layout  = Layout(ctx, 1, 6, nullptr);
+    ASSERT_EQ(layout.size(), 2u);
+    EXPECT_EQ(layout[0].sectorAddress, address);
+    EXPECT_EQ(layout[0].status, SectorStatusNotDumped);
+    EXPECT_EQ(layout[1].twinIndex, 1u);
+
+    std::vector<uint8_t> twin(512);
+    uint32_t             length = 512;
+    uint8_t              status = 0;
+    ASSERT_EQ(aaruf_read_sector_twin(ctx, address, false, 1, twin.data(), &length, &status), AARUF_STATUS_OK);
+    EXPECT_EQ(twin, data);
+
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}
+
+/// Apple 400K, written by address or by track, reads the same; by address the records are generated.
+TEST_F(TrackLayoutFixture, Mac400KBothWays)
+{
+    const TrackLayoutMapping mac400k[5] = {Mapping(0, kFloppyMappingRegionUser, 0, 15, 0, 0, 12, 0),
+                                           Mapping(192, kFloppyMappingRegionUser, 16, 31, 0, 0, 11, 0),
+                                           Mapping(368, kFloppyMappingRegionUser, 32, 47, 0, 0, 10, 0),
+                                           Mapping(528, kFloppyMappingRegionUser, 48, 63, 0, 0, 9, 0),
+                                           Mapping(672, kFloppyMappingRegionUser, 64, 79, 0, 0, 8, 0)};
+    std::vector<uint8_t>     disk(800 * 524);
+    for(size_t i = 0; i < disk.size(); i++) disk[i] = static_cast<uint8_t>(i * 31 + i / 524);
+
+    // Option A: the usual loop by address
+    const char *kByAddress = "test_track_layout_mac_a.aif";
+    void       *ctx        = Create(kByAddress, AppleSonySS, 800);
+    ASSERT_NE(ctx, nullptr);
+    ASSERT_EQ(aaruf_set_floppy_mappings(ctx, mac400k, 5), AARUF_STATUS_OK);
+    for(uint64_t lba = 0; lba < 800; lba++)
+        ASSERT_EQ(aaruf_write_sector_long(ctx, lba, false, disk.data() + lba * 524, SectorStatusDumped, 524),
+                  AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    // Option B: by track, with the format byte
+    const char *kByTrack = "test_track_layout_mac_b.aif";
+    ctx                  = Create(kByTrack, AppleSonySS, 800);
+    ASSERT_NE(ctx, nullptr);
+    ASSERT_EQ(aaruf_set_floppy_mappings(ctx, mac400k, 5), AARUF_STATUS_OK);
+
+    uint64_t lba = 0;
+    for(uint16_t cylinder = 0; cylinder < 80; cylinder++)
+    {
+        const uint16_t                spt  = static_cast<uint16_t>(12 - cylinder / 16);
+        const FloppyTrackInfo         info = Track(0, cylinder, kFloppyEncodingSonyGcr,
+                                                   kFloppyTrackComplete | kFloppyTrackLogicalOrder, 0);
+        std::vector<FloppySectorInfo> sectors;
+
+        for(uint16_t s = 0; s < spt; s++)
+        {
+            FloppySectorInfo sector = Sector(cylinder, 0, s, 2, kFloppySectorNoSizeCode, SectorStatusDumped,
+                                             s * 524u, 524);
+            sector.idFormat         = 0x02;
+            sectors.push_back(sector);
+        }
+
+        ASSERT_EQ(aaruf_write_floppy_track_long(ctx, &info, sectors.data(), sectors.size(), disk.data() + lba * 524,
+                                                spt * 524u),
+                  AARUF_STATUS_OK);
+        lba += spt;
+    }
+
+    ASSERT_EQ(lba, 800u);
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    void *a = aaruf_open(kByAddress, false, nullptr);
+    void *b = aaruf_open(kByTrack, false, nullptr);
+    ASSERT_NE(a, nullptr);
+    ASSERT_NE(b, nullptr);
+
+    for(uint64_t sector = 0; sector < 800; sector++)
+    {
+        std::vector<uint8_t> from_a(524);
+        std::vector<uint8_t> from_b(524);
+        uint32_t             length_a = 524;
+        uint32_t             length_b = 524;
+        uint8_t              status   = 0;
+        ASSERT_EQ(aaruf_read_sector_long(a, sector, false, from_a.data(), &length_a, &status), AARUF_STATUS_OK);
+        ASSERT_EQ(aaruf_read_sector_long(b, sector, false, from_b.data(), &length_b, &status), AARUF_STATUS_OK);
+        EXPECT_EQ(from_a, from_b) << sector;
+        EXPECT_EQ(std::vector<uint8_t>(disk.begin() + sector * 524, disk.begin() + (sector + 1) * 524), from_a)
+            << sector;
+    }
+
+    // Generated records: IDs 0..spt-1 in order, LogicalOrder, at their mapped addresses
+    FloppyTrackInfo info;
+    const auto      generated = Layout(a, 0, 17, &info);
+    ASSERT_EQ(generated.size(), 11u);
+    EXPECT_EQ(info.flags, kFloppyTrackLogicalOrder | kFloppyTrackMapped);
+    for(uint16_t s = 0; s < 11; s++)
+    {
+        EXPECT_EQ(generated[s].idSector, s);
+        EXPECT_EQ(generated[s].sectorAddress, 192u + 11u + s);
+    }
+
+    // The track written physically keeps its format byte and its long sectors
+    const auto physical = Layout(b, 0, 17, &info);
+    ASSERT_EQ(physical.size(), 11u);
+    EXPECT_EQ(physical[3].idFormat, 0x02);
+    EXPECT_EQ(info.encoding, kFloppyEncodingSonyGcr);
+
+    std::vector<uint8_t> long_sector(524);
+    uint32_t             length = 524;
+    FloppySectorInfo     sector;
+    ASSERT_EQ(aaruf_read_floppy_sector_long(b, 0, 17, 0, 3, long_sector.data(), &length, &sector), AARUF_STATUS_OK);
+    EXPECT_EQ(length, 524u);
+    EXPECT_EQ(long_sector, std::vector<uint8_t>(disk.begin() + 206 * 524, disk.begin() + 207 * 524));
+
+    EXPECT_EQ(aaruf_close(a), AARUF_STATUS_OK);
+    EXPECT_EQ(aaruf_close(b), AARUF_STATUS_OK);
+    remove(kByAddress);
+    remove(kByTrack);
+}
+
+/// Writing by address where no mapping covers the sector creates no record; a track write replaces generated ones.
+TEST_F(TrackLayoutFixture, GeneratedRecordsReplacedByTrackWrite)
+{
+    const char *kFilename = "test_track_layout_generated.aif";
+    void       *ctx       = Create(kFilename, DOS_525_DS_DD_9, 720, 4);
+    ASSERT_NE(ctx, nullptr);
+    const TrackLayoutMapping user = Mapping(0, kFloppyMappingRegionUser, 0, 39, 0, 1, 9, 1);
+    ASSERT_EQ(aaruf_set_floppy_mappings(ctx, &user, 1), AARUF_STATUS_OK);
+
+    for(uint64_t lba = 0; lba < 18; lba++)
+    {
+        const auto data = Pattern(512, static_cast<uint8_t>(lba));
+        ASSERT_EQ(aaruf_write_sector(ctx, lba, false, data.data(), SectorStatusDumped, 512), AARUF_STATUS_OK);
+    }
+
+    // The overflow area exists but no mapping covers it: no record
+    const auto loose = Pattern(512, 0xAB);
+    ASSERT_EQ(aaruf_write_sector(ctx, 720, false, loose.data(), SectorStatusDumped, 512), AARUF_STATUS_OK);
+
+    size_t tracks = 0;
+    ASSERT_EQ(aaruf_get_floppy_tracks(ctx, nullptr, &tracks), AARUF_ERROR_BUFFER_TOO_SMALL);
+    EXPECT_EQ(tracks, 2u);
+
+    // Track 0 head 1 written physically in another order replaces its generated records
+    std::vector<FloppySectorInfo> sectors;
+    std::vector<uint8_t>          data;
+    const uint16_t                order[9] = {1, 6, 2, 7, 3, 8, 4, 9, 5};
+    for(uint16_t r : order)
+    {
+        const auto bytes = Pattern(512, static_cast<uint8_t>(0x80 + r));
+        sectors.push_back(Sector(0, 1, r, 2, 0, SectorStatusDumped, static_cast<uint32_t>(data.size()), 512));
+        data.insert(data.end(), bytes.begin(), bytes.end());
+    }
+
+    const FloppyTrackInfo info = Track(1, 0);
+    ASSERT_EQ(aaruf_write_floppy_track(ctx, &info, sectors.data(), sectors.size(), data.data(), data.size()),
+              AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+
+    FloppyTrackInfo track_info;
+    const auto      head1 = Layout(ctx, 1, 0, &track_info);
+    ASSERT_EQ(head1.size(), 9u);
+    EXPECT_EQ(track_info.flags, kFloppyTrackComplete | kFloppyTrackMapped);
+    for(size_t i = 0; i < 9; i++) EXPECT_EQ(head1[i].idSector, order[i]);
+
+    const auto head0 = Layout(ctx, 0, 0, &track_info);
+    ASSERT_EQ(head0.size(), 9u);
+    EXPECT_EQ(track_info.flags, kFloppyTrackLogicalOrder | kFloppyTrackMapped);
+
+    // Sector 6 of head 1 is at LBA 9 + 5 with the physical write's data
+    uint8_t status = 0;
+    int32_t res    = 0;
+    EXPECT_EQ(ReadSector(ctx, 14, &status, &res), Pattern(512, 0x86));
+
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}
+
+/// An image created with no sectors gets flux captures, then its geometry from the mappings, then its tracks.
+TEST_F(TrackLayoutFixture, FluxFirstThenMappings)
+{
+    const char *kFilename = "test_track_layout_flux_first.aif";
+    void       *ctx       = Create(kFilename, DOS_525_DS_DD_9, 0);
+    ASSERT_NE(ctx, nullptr);
+
+    const auto flux  = Pattern(4096, 0x11);
+    const auto index = Pattern(16, 0x22);
+    ASSERT_EQ(aaruf_write_flux_capture(ctx, 0, 0, 0, 0, 41619, 41619, flux.data(), static_cast<uint32_t>(flux.size()),
+                                       index.data(), static_cast<uint32_t>(index.size())),
+              AARUF_STATUS_OK);
+
+    ASSERT_EQ(aaruf_set_floppy_mappings(ctx, kDos360, 2), AARUF_STATUS_OK);
+
+    std::vector<FloppySectorInfo> sectors;
+    std::vector<uint8_t>          data;
+    for(uint16_t r = 1; r <= 9; r++)
+    {
+        const auto bytes = Pattern(512, static_cast<uint8_t>(r));
+        sectors.push_back(Sector(0, 0, r, 2, 0, SectorStatusDumped, static_cast<uint32_t>(data.size()), 512));
+        data.insert(data.end(), bytes.begin(), bytes.end());
+    }
+
+    const FloppyTrackInfo info = Track(0, 0);
+    ASSERT_EQ(aaruf_write_floppy_track(ctx, &info, sectors.data(), sectors.size(), data.data(), data.size()),
+              AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+
+    ImageInfo image_info;
+    ASSERT_EQ(aaruf_get_image_info(ctx, &image_info), AARUF_STATUS_OK);
+    EXPECT_EQ(image_info.Sectors, 720u);
+
+    uint8_t status = 0;
+    int32_t res    = 0;
+    EXPECT_EQ(ReadSector(ctx, 4, &status, &res), Pattern(512, 5));
+
+    size_t captures = 0;
+    EXPECT_EQ(aaruf_get_flux_captures(ctx, nullptr, &captures), AARUF_ERROR_BUFFER_TOO_SMALL);
+    EXPECT_GT(captures, 0u);
+
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}
+
+/// Loose overflow addresses grow the DDT, across a checkpoint and a resume, without moving earlier sectors.
+TEST_F(TrackLayoutFixture, OverflowGrowsAcrossCheckpointAndResume)
+{
+    const char *kFilename = "test_track_layout_growth.aif";
+    void       *ctx       = Create(kFilename, DOS_525_DS_DD_9, 720);
+    ASSERT_NE(ctx, nullptr);
+    ASSERT_EQ(aaruf_set_floppy_mappings(ctx, kDos360, 2), AARUF_STATUS_OK);
+
+    // Every track gets one sector no mapping covers
+    auto write_track = [&](void *context, const uint16_t cylinder) {
+        const auto             data      = Pattern(1024, static_cast<uint8_t>(cylinder));
+        const FloppySectorInfo sectors[2] = {Sector(cylinder, 0, 1, 2, 0, SectorStatusDumped, 0, 512),
+                                             Sector(cylinder, 0, 0x40, 2, 0, SectorStatusDumped, 512, 512)};
+        const FloppyTrackInfo  info       = Track(0, cylinder);
+        EXPECT_EQ(aaruf_write_floppy_track(context, &info, sectors, 2, data.data(), data.size()), AARUF_STATUS_OK);
+    };
+
+    for(uint16_t cylinder = 0; cylinder < 3; cylinder++) write_track(ctx, cylinder);
+    ASSERT_EQ(aaruf_flush(ctx), AARUF_STATUS_OK);
+    for(uint16_t cylinder = 3; cylinder < 5; cylinder++) write_track(ctx, cylinder);
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ctx = aaruf_open(kFilename, true, kOptions);
+    ASSERT_NE(ctx, nullptr);
+    for(uint16_t cylinder = 5; cylinder < 7; cylinder++) write_track(ctx, cylinder);
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+    EXPECT_EQ(aaruf_verify_image(ctx), AARUF_STATUS_OK);
+
+    for(uint16_t cylinder = 0; cylinder < 7; cylinder++)
+    {
+        const auto layout = Layout(ctx, 0, cylinder, nullptr);
+        ASSERT_EQ(layout.size(), 2u) << cylinder;
+
+        // Loose addresses after the 18 the overflow mapping reserves, in the order the tracks were written
+        EXPECT_EQ(layout[1].sectorAddress, 720u + 18u + cylinder) << cylinder;
+        EXPECT_EQ(layout[1].addressKind, kFloppyAddressOverflow);
+
+        const auto data   = Pattern(1024, static_cast<uint8_t>(cylinder));
+        uint8_t    status = 0;
+        int32_t    res    = 0;
+        EXPECT_EQ(ReadSector(ctx, layout[1].sectorAddress, &status, &res),
+                  std::vector<uint8_t>(data.begin() + 512, data.end()))
+            << cylinder;
+        EXPECT_EQ(ReadSector(ctx, cylinder * 18u, &status, &res), std::vector<uint8_t>(data.begin(), data.begin() + 512))
+            << cylinder;
+    }
+
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}
+
+/// FM tracks of 26 sectors of 128 bytes, an unformatted track, and a cleared track.
+TEST_F(TrackLayoutFixture, FmUnformattedAndCleared)
+{
+    const char *kFilename = "test_track_layout_fm.aif";
+    void       *ctx       = aaruf_create(kFilename, IBM23FD, 128, 77 * 26, 0, 0, kOptions,
+                                         reinterpret_cast<const uint8_t *>("gtest"), 5, 0, 0, false);
+    ASSERT_NE(ctx, nullptr);
+
+    const TrackLayoutMapping ibm = Mapping(0, kFloppyMappingRegionUser, 0, 76, 0, 0, 26, 1, 128, 0);
+    ASSERT_EQ(aaruf_set_floppy_mappings(ctx, &ibm, 1), AARUF_STATUS_OK);
+
+    std::vector<FloppySectorInfo> sectors;
+    std::vector<uint8_t>          data;
+    for(uint16_t r = 1; r <= 26; r++)
+    {
+        const auto bytes = Pattern(128, static_cast<uint8_t>(r));
+        sectors.push_back(Sector(1, 0, r, 0, 0, SectorStatusDumped, static_cast<uint32_t>(data.size()), 128));
+        data.insert(data.end(), bytes.begin(), bytes.end());
+    }
+
+    FloppyTrackInfo info = Track(0, 1, kFloppyEncodingFm, kFloppyTrackComplete, 125);
+    info.rpm             = 360;
+    ASSERT_EQ(aaruf_write_floppy_track(ctx, &info, sectors.data(), sectors.size(), data.data(), data.size()),
+              AARUF_STATUS_OK);
+
+    // Track 2 is unformatted, track 3 written then cleared
+    FloppyTrackInfo unformatted = Track(0, 2, kFloppyEncodingFm, kFloppyTrackComplete | kFloppyTrackUnformatted, 125);
+    ASSERT_EQ(aaruf_set_floppy_track_info(ctx, &unformatted), AARUF_STATUS_OK);
+
+    for(auto &sector : sectors) sector.idCylinder = 3;
+    info.track = 3;
+    ASSERT_EQ(aaruf_write_floppy_track(ctx, &info, sectors.data(), sectors.size(), data.data(), data.size()),
+              AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_clear_floppy_track(ctx, 0, 3, 0), AARUF_STATUS_OK);
+
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+
+    FloppyTrackInfo track_info;
+    const auto      fm = Layout(ctx, 0, 1, &track_info);
+    ASSERT_EQ(fm.size(), 26u);
+    EXPECT_EQ(track_info.encoding, kFloppyEncodingFm);
+    EXPECT_EQ(track_info.dataRateKbps, 125);
+    EXPECT_EQ(track_info.rpm, 360);
+    EXPECT_EQ(fm[25].sectorAddress, 26u + 25u);
+    EXPECT_EQ(fm[25].length, 128u);
+
+    size_t count = 0;
+    EXPECT_EQ(aaruf_get_floppy_track_layout(ctx, 0, 2, 0, &track_info, nullptr, &count), AARUF_STATUS_OK);
+    EXPECT_EQ(count, 0u);
+    EXPECT_EQ(track_info.flags, kFloppyTrackComplete | kFloppyTrackUnformatted);
+
+    EXPECT_EQ(aaruf_get_floppy_track_layout(ctx, 0, 3, 0, &track_info, nullptr, &count), AARUF_ERROR_TRACK_NOT_FOUND);
+
+    uint8_t status = 0;
+    int32_t res    = 0;
+    std::vector<uint8_t> sector(128);
+    uint32_t             length = 128;
+    EXPECT_EQ(aaruf_read_sector(ctx, 3 * 26, false, sector.data(), &length, &status), AARUF_STATUS_SECTOR_NOT_DUMPED);
+    (void)res;
+
+    size_t tracks = 0;
+    ASSERT_EQ(aaruf_get_floppy_tracks(ctx, nullptr, &tracks), AARUF_ERROR_BUFFER_TOO_SMALL);
+    std::vector<FloppyTrackInfo> list(tracks);
+    ASSERT_EQ(aaruf_get_floppy_tracks(ctx, list.data(), &tracks), AARUF_STATUS_OK);
+    ASSERT_EQ(tracks, 2u);
+    EXPECT_EQ(list[0].track, 1u);
+    EXPECT_EQ(list[1].track, 2u);
+
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}
+
+/// Floppy tags of a sector, written by slot, follow it: twins included.
+TEST_F(TrackLayoutFixture, TagsBySlot)
+{
+    const char *kFilename = "test_track_layout_tags.aif";
+    void       *ctx       = Create(kFilename, DOS_525_DS_DD_9, 720);
+    ASSERT_NE(ctx, nullptr);
+    ASSERT_EQ(aaruf_set_floppy_mappings(ctx, kDos360, 2), AARUF_STATUS_OK);
+
+    WriteProtectedTrack(ctx);
+
+    const uint8_t first[10]{0xA1, 0xA1, 0xA1, 0xFE, 5, 0, 5, 2, 0x11, 0x22};
+    const uint8_t second[10]{0xA1, 0xA1, 0xA1, 0xFE, 5, 0, 5, 2, 0x33, 0x44};
+    ASSERT_EQ(aaruf_write_floppy_sector_tag(ctx, 0, 5, 0, 4, kSectorTagFloppyAddressMark, first, 10), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_write_floppy_sector_tag(ctx, 0, 5, 0, 5, kSectorTagFloppyAddressMark, second, 10),
+              AARUF_STATUS_OK);
+    EXPECT_EQ(aaruf_write_floppy_sector_tag(ctx, 0, 5, 0, 10, kSectorTagFloppyAddressMark, second, 10),
+              AARUF_ERROR_SECTOR_NOT_FOUND);
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+
+    uint8_t  mark[16];
+    uint32_t length = sizeof(mark);
+    ASSERT_EQ(aaruf_read_floppy_sector_tag(ctx, 0, 5, 0, 4, kSectorTagFloppyAddressMark, mark, &length),
+              AARUF_STATUS_OK);
+    EXPECT_EQ(memcmp(mark, first, 10), 0);
+    length = sizeof(mark);
+    ASSERT_EQ(aaruf_read_floppy_sector_tag(ctx, 0, 5, 0, 5, kSectorTagFloppyAddressMark, mark, &length),
+              AARUF_STATUS_OK);
+    EXPECT_EQ(memcmp(mark, second, 10), 0);
+
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}
+
+/// A damaged track layout block is recovered with erasure coding.
+TEST_F(TrackLayoutFixture, ErasureCodingRecoversBlock)
+{
+    const char *kFilename = "test_track_layout_ec.aif";
+    void       *ctx       = Create(kFilename, DOS_525_DS_DD_9, 720);
+    ASSERT_NE(ctx, nullptr);
+    ASSERT_EQ(aaruf_set_erasure_coding(ctx, 1, 4, 2), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_set_floppy_mappings(ctx, kDos360, 2), AARUF_STATUS_OK);
+    WriteProtectedTrack(ctx);
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    FILE *file = fopen(kFilename, "r+b");
+    ASSERT_NE(file, nullptr);
+    std::vector<uint8_t> bytes;
+    fseek(file, 0, SEEK_END);
+    bytes.resize(static_cast<size_t>(ftell(file)));
+    fseek(file, 0, SEEK_SET);
+    ASSERT_EQ(fread(bytes.data(), 1, bytes.size(), file), bytes.size());
+    size_t position = 0;
+    for(size_t i = 0; i + 4 <= bytes.size() && position == 0; i++)
+        if(memcmp(bytes.data() + i, "TKLY", 4) == 0) position = i;
+    ASSERT_NE(position, 0u);
+    fseek(file, static_cast<long>(position + sizeof(TrackLayoutHeader) + 2), SEEK_SET);
+    const uint8_t garbage = static_cast<uint8_t>(bytes[position + sizeof(TrackLayoutHeader) + 2] ^ 0xFF);
+    fwrite(&garbage, 1, 1, file);
+    fclose(file);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+    EXPECT_EQ(Layout(ctx, 0, 5, nullptr).size(), 12u);
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}
