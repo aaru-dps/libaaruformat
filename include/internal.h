@@ -121,6 +121,12 @@ void                  process_twin_sector_table(aaruformat_context *ctx, const I
 int32_t               verify_twin_sector_table(aaruformat_context *ctx, uint64_t offset);
 int32_t               write_twin_sector_table(aaruformat_context *ctx);
 void                  free_twin_sectors(aaruformat_context *ctx);
+void                  free_track_layout(aaruformat_context *ctx);
+uint64_t              track_layout_key(uint32_t head, uint16_t track, uint8_t subtrack);
+TrackLayoutTrackEntry *track_layout_find(const aaruformat_context *ctx, uint32_t head, uint16_t track,
+                                         uint8_t subtrack);
+TrackLayoutTrackEntry *track_layout_get(aaruformat_context *ctx, uint32_t head, uint16_t track, uint8_t subtrack);
+bool                  track_layout_reserve(TrackLayoutTrackEntry *entry, uint32_t count);
 
 /** Widest floppy tag record: a 16-bit length and a tag of up to 65535 bytes. */
 #define FLOPPY_TAG_MAX_RECORD (UINT16_MAX + 2U)

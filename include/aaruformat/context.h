@@ -201,6 +201,21 @@ typedef struct TwinSectorGroupEntry
     UT_hash_handle hh;            ///< uthash linkage.
 } TwinSectorGroupEntry;
 
+/** \struct TrackLayoutTrackEntry
+ *  \brief uthash entry holding one physical floppy track of the track layout in memory.
+ */
+typedef struct TrackLayoutTrackEntry
+{
+    uint64_t           key;            ///< Hash key: head << 24 | track << 8 | subtrack.
+    FloppyTrackInfo    info;           ///< Track as the API returns it (sectorCount kept up to date).
+    TrackLayoutSector *sectors;        ///< Sectors in physical order.
+    uint32_t           capacity;       ///< Allocated entries in sectors.
+    uint64_t          *loose;          ///< Loose overflow addresses this track owns, reused when it is rewritten.
+    uint32_t           loose_count;    ///< Entries used in loose.
+    uint32_t           loose_capacity; ///< Allocated entries in loose.
+    UT_hash_handle     hh;             ///< uthash linkage.
+} TrackLayoutTrackEntry;
+
 /** \struct SecondaryDdtEntry
  *  \brief uthash entry holding one secondary DDT table in memory while writing a multi-level DDT image.
  *
@@ -513,6 +528,13 @@ typedef struct aaruformat_context
     bool                  twin_read_negative;    ///< Negative flag of the sector being read as a twin.
     uint64_t              twin_read_address;     ///< Address of the sector being read as a twin.
     uint64_t              twin_read_entry;       ///< User-data pointer (with status) of the twin being read.
+
+    /* Floppy track layout */
+    TrackLayoutTrackEntry *track_layout;           ///< uthash of floppy tracks keyed by head/track/subtrack; NULL if none.
+    TrackLayoutMapping    *floppy_mappings;        ///< Address mappings; NULL if none.
+    uint8_t                floppy_mapping_count;   ///< Entries in floppy_mappings.
+    uint64_t               floppy_mapped_overflow; ///< Overflow addresses the mappings reserve (loose ones come after).
+    bool                   dirty_track_layout;     ///< True if the track layout block must be written on close.
 } aaruformat_context;
 
 #ifndef AARUFORMAT_CONTEXT_DECLARED
