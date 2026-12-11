@@ -107,6 +107,7 @@ int32_t read_secondary_ddt_v2(aaruformat_context *ctx, uint64_t offset, uint64_t
 int32_t get_write_secondary_ddt_v2(aaruformat_context *ctx, uint64_t ddt_position, bool create,
                                    SecondaryDdtEntry **secondary);
 int32_t write_dirty_secondary_ddts_v2(aaruformat_context *ctx);
+int32_t ddt_resize_v2(aaruformat_context *ctx, uint64_t user_sectors, uint64_t overflow_sectors);
 void    free_write_secondary_ddts_v2(aaruformat_context *ctx);
 bool    set_ddt_tape(aaruformat_context *ctx, uint64_t sector_address, uint64_t offset, uint64_t block_offset,
                      uint8_t sector_status, uint64_t *ddt_entry);

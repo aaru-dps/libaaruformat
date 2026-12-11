@@ -2216,3 +2216,153 @@ int32_t decode_ddt_tape(aaruformat_context *ctx, const uint64_t sector_address, 
     TRACE("Exiting decode_ddt_tape() = AARUF_STATUS_OK");
     return AARUF_STATUS_OK;
 }
+
+/**
+ * @brief Changes the number of user and overflow sectors of a single-level user data DDT.
+ *
+ * Overflow sectors sit at the end of the DDT (after the negative and user sectors), so growing the overflow area never
+ * moves an existing entry: the table is reallocated and the new entries are zeroed (not dumped). Changing the number
+ * of user sectors moves the overflow area, so callers do it only before any sector has been written. An image created
+ * with no sectors (flux captures only) gets its single-level DDT here.
+ *
+ * The block media tag array (Apple and Priam tags) and the floppy tags, when they exist, follow the new size. The DDT is written again
+ * when the image is closed or at the next checkpoint, as any other changed DDT.
+ *
+ * @param ctx Image context, in write mode.
+ * @param user_sectors New number of user sectors.
+ * @param overflow_sectors New number of overflow sectors.
+ * @retval AARUF_STATUS_OK The DDT has the new size.
+ * @retval AARUF_ERROR_INCORRECT_MEDIA_TYPE The image is a tape.
+ * @retval AARUF_ERROR_SECTOR_OUT_OF_BOUNDS The DDT is multi-level, which cannot change its size, or the overflow area
+ *         would exceed what the DDT header can count.
+ * @retval AARUF_ERROR_NOT_ENOUGH_MEMORY Out of memory; the DDT keeps its old size.
+ */
+int32_t ddt_resize_v2(aaruformat_context *ctx, const uint64_t user_sectors, const uint64_t overflow_sectors)
+{
+    TRACE("Entering ddt_resize_v2(%p, %" PRIu64 ", %" PRIu64 ")", ctx, user_sectors, overflow_sectors);
+
+    if(ctx->is_tape) return AARUF_ERROR_INCORRECT_MEDIA_TYPE;
+
+    // The DDT header keeps the overflow count in 32 bits
+    if(overflow_sectors > UINT32_MAX) return AARUF_ERROR_SECTOR_OUT_OF_BOUNDS;
+
+    if(!ctx->no_user_data_ddt && ctx->image_info.Sectors == user_sectors &&
+       ctx->user_data_ddt_header.overflow == overflow_sectors)
+        return AARUF_STATUS_OK;
+
+    // An image created with no sectors has no DDT yet: give it a single-level one
+    const bool had_no_ddt = ctx->no_user_data_ddt;
+
+    if(ctx->no_user_data_ddt)
+    {
+        ctx->ddt_version                              = 2;
+        ctx->in_memory_ddt                            = true;
+        ctx->user_data_ddt_header.identifier          = DeDuplicationTable2;
+        ctx->user_data_ddt_header.type                = kDataTypeUserData;
+        ctx->user_data_ddt_header.compression         = kCompressionNone;
+        ctx->user_data_ddt_header.levels              = 1;
+        ctx->user_data_ddt_header.tableLevel          = 0;
+        ctx->user_data_ddt_header.previousLevelOffset = 0;
+        ctx->user_data_ddt_header.negative            = 0;
+        ctx->user_data_ddt_header.overflow            = 0;
+        ctx->user_data_ddt_header.start               = 0;
+        ctx->user_data_ddt_header.tableShift          = 0;
+        ctx->user_data_ddt_header.blocks              = 0;
+        ctx->user_data_ddt_header.entries             = 0;
+        ctx->image_info.Sectors                       = 0;
+        free(ctx->user_data_ddt2);
+        ctx->user_data_ddt2   = NULL;
+        ctx->no_user_data_ddt = false;
+    }
+    else if(ctx->user_data_ddt_header.tableShift != 0)
+    {
+        FATAL("A multi-level DDT cannot change its size");
+        TRACE("Exiting ddt_resize_v2() = AARUF_ERROR_SECTOR_OUT_OF_BOUNDS");
+        return AARUF_ERROR_SECTOR_OUT_OF_BOUNDS;
+    }
+
+    const uint64_t blocks  = ctx->user_data_ddt_header.negative + user_sectors + overflow_sectors;
+    const uint64_t entries = blocks == 0 ? 1 : blocks;
+    const uint64_t old     = ctx->user_data_ddt2 == NULL ? 0 : ctx->user_data_ddt_header.entries;
+
+    uint64_t *table = realloc(ctx->user_data_ddt2, entries * sizeof(uint64_t));
+
+    if(table == NULL)
+    {
+        FATAL("Not enough memory to resize the DDT");
+        TRACE("Exiting ddt_resize_v2() = AARUF_ERROR_NOT_ENOUGH_MEMORY");
+        return AARUF_ERROR_NOT_ENOUGH_MEMORY;
+    }
+
+    if(entries > old) memset(table + old, 0, (entries - old) * sizeof(uint64_t));
+
+    // Apple and Priam tags are kept for the user and overflow sectors, one fixed-size record each
+    const uint32_t tag_size = ctx->image_info.MetadataMediaType == BlockMedia ? apple_tag_size(ctx) : 0;
+
+    if(ctx->sector_subchannel != NULL && tag_size > 0)
+    {
+        const uint64_t old_tags = (ctx->image_info.Sectors + ctx->user_data_ddt_header.overflow) * tag_size;
+        const uint64_t new_tags = (user_sectors + overflow_sectors) * tag_size;
+        uint8_t       *tags     = realloc(ctx->sector_subchannel, new_tags == 0 ? 1 : new_tags);
+
+        if(tags == NULL)
+        {
+            // The DDT may already have moved: keep it, at its new size, as it holds the same entries
+            ctx->user_data_ddt2 = table;
+            FATAL("Not enough memory to resize the sector tags");
+            TRACE("Exiting ddt_resize_v2() = AARUF_ERROR_NOT_ENOUGH_MEMORY");
+            return AARUF_ERROR_NOT_ENOUGH_MEMORY;
+        }
+
+        if(new_tags > old_tags) memset(tags + old_tags, 0, new_tags - old_tags);
+
+        ctx->sector_subchannel = tags;
+    }
+
+    // Floppy tags also keep one record per user and overflow sector
+    for(int kind = 0; kind < FLOPPY_TAG_KINDS; kind++)
+    {
+        if(ctx->floppy_tags[kind] == NULL) continue;
+
+        const uint32_t width     = ctx->floppy_tag_width[kind];
+        const uint64_t old_bytes = (ctx->image_info.Sectors + ctx->user_data_ddt_header.overflow) * width;
+        const uint64_t new_bytes = (user_sectors + overflow_sectors) * width;
+        uint8_t       *records   = realloc(ctx->floppy_tags[kind], new_bytes == 0 ? 1 : new_bytes);
+
+        if(records == NULL)
+        {
+            ctx->user_data_ddt2 = table;
+            FATAL("Not enough memory to resize the floppy tags");
+            TRACE("Exiting ddt_resize_v2() = AARUF_ERROR_NOT_ENOUGH_MEMORY");
+            return AARUF_ERROR_NOT_ENOUGH_MEMORY;
+        }
+
+        if(new_bytes > old_bytes) memset(records + old_bytes, 0, new_bytes - old_bytes);
+
+        ctx->floppy_tags[kind] = records;
+    }
+
+    // Deduplication was left off when the image was created with no sectors to deduplicate
+    if(had_no_ddt && ctx->deduplicate && ctx->sector_hash_map == NULL)
+    {
+        ctx->sector_hash_map = create_map(blocks * 25 / 100);  // 25% of total sectors, as when creating
+
+        if(ctx->sector_hash_map == NULL)
+        {
+            ctx->user_data_ddt2 = table;
+            FATAL("Not enough memory for the deduplication map");
+            TRACE("Exiting ddt_resize_v2() = AARUF_ERROR_NOT_ENOUGH_MEMORY");
+            return AARUF_ERROR_NOT_ENOUGH_MEMORY;
+        }
+    }
+
+    ctx->user_data_ddt2                = table;
+    ctx->user_data_ddt_header.blocks   = blocks;
+    ctx->user_data_ddt_header.entries  = entries;
+    ctx->user_data_ddt_header.overflow = (uint32_t)overflow_sectors;
+    ctx->image_info.Sectors            = user_sectors;
+    ctx->dirty_single_level_ddt        = true;
+
+    TRACE("Exiting ddt_resize_v2() = AARUF_STATUS_OK");
+    return AARUF_STATUS_OK;
+}
