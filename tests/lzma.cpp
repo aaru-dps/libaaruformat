@@ -24,6 +24,7 @@
 
 #include "crc32.h"
 #include "gtest/gtest.h"
+#include "test_paths.h"
 
 #define EXPECTED_CRC32 0x954bf76e
 
@@ -40,7 +41,7 @@ protected:
         char path[PATH_MAX];
         char filename[PATH_MAX];
 
-        getcwd(path, PATH_MAX);
+        aaru_test_data_dir(path, PATH_MAX);
         snprintf(filename, PATH_MAX, "%s/data/lzma.bin", path);
 
         FILE *file = fopen(filename, "rb");
@@ -91,7 +92,7 @@ TEST_F(lzmaFixture, lzmaCompress)
     uint8_t *decmp_buffer = static_cast<uint8_t *>(malloc(decmp_len));
 
     // Read the file
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/data.bin", path);
 
     FILE *file = fopen(filename, "rb");

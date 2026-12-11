@@ -23,6 +23,7 @@
 
 #include "../include/aaruformat.h"
 #include "gtest/gtest.h"
+#include "test_paths.h"
 
 class CreateImageFixture : public testing::Test
 {
@@ -46,7 +47,7 @@ TEST_F(CreateImageFixture, create_image_uncompresed_duplicated)
     char path[PATH_MAX];
     char filename[PATH_MAX];
 
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/random", path);
 
     // Open random file
@@ -139,7 +140,7 @@ TEST_F(CreateImageFixture, create_image_uncompresed_deduplicated)
     char path[PATH_MAX];
     char filename[PATH_MAX];
 
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/random", path);
 
     // Open random file
@@ -232,7 +233,7 @@ TEST_F(CreateImageFixture, create_image_compresed_duplicated)
     char path[PATH_MAX];
     char filename[PATH_MAX];
 
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/random", path);
 
     // Open random file
@@ -325,7 +326,7 @@ TEST_F(CreateImageFixture, create_image_compresed_deduplicated)
     char path[PATH_MAX];
     char filename[PATH_MAX];
 
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/random", path);
 
     // Open random file
@@ -418,7 +419,7 @@ TEST_F(CreateImageFixture, create_image_resume)
     char path[PATH_MAX];
     char filename[PATH_MAX];
 
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/random", path);
 
     // Open random file
@@ -531,7 +532,7 @@ TEST_F(CreateImageFixture, create_image_table_shift_9)
     char path[PATH_MAX];
     char filename[PATH_MAX];
 
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/random", path);
 
     // Open random file
@@ -624,7 +625,7 @@ TEST_F(CreateImageFixture, create_audio_image)
     char path[PATH_MAX];
     char filename[PATH_MAX];
 
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/audio.bin", path);
 
     // Open audio file
@@ -747,7 +748,7 @@ TEST_F(CreateImageFixture, create_cd_image_outside_tracks)
     char path[PATH_MAX];
     char filename[PATH_MAX];
 
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/random", path);
 
     // Open random file
@@ -867,7 +868,7 @@ TEST_F(CreateImageFixture, create_image_negative_sectors)
     char path[PATH_MAX];
     char filename[PATH_MAX];
 
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/random", path);
 
     // Open random file
@@ -983,7 +984,7 @@ TEST_F(CreateImageFixture, create_subchannel_uncompressed_image)
     char path[PATH_MAX];
     char filename[PATH_MAX];
 
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/audio.bin", path);
 
     // Open audio file
@@ -1146,7 +1147,7 @@ TEST_F(CreateImageFixture, create_subchannel_compressed_image)
     char path[PATH_MAX];
     char filename[PATH_MAX];
 
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/audio.bin", path);
 
     // Open audio file
@@ -1308,7 +1309,7 @@ TEST_F(CreateImageFixture, create_image_zstd_compresed_deduplicated)
     char path[PATH_MAX];
     char filename[PATH_MAX];
 
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/random", path);
 
     FILE *f = fopen(filename, "rb");
@@ -1383,7 +1384,7 @@ TEST_F(CreateImageFixture, create_image_zstd_negative_sectors)
     char path[PATH_MAX];
     char filename[PATH_MAX];
 
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/random", path);
 
     FILE *f = fopen(filename, "rb");
@@ -1478,7 +1479,7 @@ TEST_F(CreateImageFixture, create_subchannel_zstd_compressed_image)
     char path[PATH_MAX];
     char filename[PATH_MAX];
 
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/audio.bin", path);
 
     FILE *f = fopen(filename, "rb");
@@ -1612,7 +1613,7 @@ TEST_F(CreateImageFixture, create_image_zstd_flag_uncompressed_no_feature_bit)
     char path[PATH_MAX];
     char filename[PATH_MAX];
 
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/random", path);
 
     FILE *f = fopen(filename, "rb");

@@ -22,12 +22,15 @@
  *        corrupt compressed blocks, and verify recovery via RS decoding.
  */
 
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
 
 #include <gtest/gtest.h>
+
+#include "test_paths.h"
 
 extern "C"
 {
@@ -88,8 +91,13 @@ class ErasureCodingTest : public ::testing::Test
                          uint16_t K, uint16_t M, uint64_t *golden_crc,
                          const char *options = "compress=true;deduplicate=false")
     {
-        /* Open source image */
-        void *src_ctx = aaruf_open(src_path, false, nullptr);
+        /* Open source image, a path relative to the directory holding the test data */
+        char data_dir[PATH_MAX];
+        char full_src_path[PATH_MAX];
+        aaru_test_data_dir(data_dir, PATH_MAX);
+        snprintf(full_src_path, PATH_MAX, "%s/%s", data_dir, src_path);
+
+        void *src_ctx = aaruf_open(full_src_path, false, nullptr);
         if(!src_ctx) return false;
 
         ImageInfo info;

@@ -152,9 +152,11 @@ cmake --build .
 
 ### Running Tests
 
+Tests can run in parallel:
+
 ```bash
 cd build
-ctest --verbose
+ctest -j$(nproc) --output-on-failure
 ```
 
 ### Building with Address Sanitizer

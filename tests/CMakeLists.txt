@@ -91,6 +91,8 @@ endif()
 
 # Test executable (all unit tests)
 add_executable(tests_run
+    test_main.cpp
+    test_paths.h
     crc64.cpp
     crc32.c
     crc32.h
@@ -156,7 +158,7 @@ target_include_directories(tests_run
 
 # Link libraries
 find_package(ZLIB REQUIRED)
-target_link_libraries(tests_run PRIVATE gtest gtest_main aaruformat ZLIB::ZLIB)
+target_link_libraries(tests_run PRIVATE gtest aaruformat ZLIB::ZLIB)
 
 # Apply address sanitizer flags to tests if enabled
 if(USE_ASAN)

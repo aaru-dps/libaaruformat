@@ -14,6 +14,7 @@
 
 #include "decls.h"
 #include "gtest/gtest.h"
+#include "test_paths.h"
 #include "sha1.h"
 
 static const unsigned char sha1_empty[SHA1_DIGEST_LENGTH] = {0xDA, 0x39, 0xA3, 0xEE, 0x5E, 0x6B, 0x4B,
@@ -61,7 +62,7 @@ TEST(SHA1, RandomFileOneShot)
 {
     char path[PATH_MAX];
     char filename[PATH_MAX];
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/random", path);
     FILE *file = fopen(filename, "rb");
     ASSERT_NE(file, nullptr);
@@ -84,7 +85,7 @@ TEST(SHA1, RandomFileStreaming)
 {
     char path[PATH_MAX];
     char filename[PATH_MAX];
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/random", path);
     FILE *file = fopen(filename, "rb");
     ASSERT_NE(file, nullptr);

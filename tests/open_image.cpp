@@ -22,6 +22,7 @@
 
 #include "../include/aaruformat.h"
 #include "gtest/gtest.h"
+#include "test_paths.h"
 
 class OpenImageFixture : public testing::Test
 {
@@ -45,7 +46,7 @@ TEST_F(OpenImageFixture, open_mf2hd_v1)
     char path[PATH_MAX];
     char filename[PATH_MAX];
 
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/mf2hd_v1.aif", path);
 
     // Attempt to open the image file
@@ -104,7 +105,7 @@ TEST_F(OpenImageFixture, open_mf2hd_v2)
     char path[PATH_MAX];
     char filename[PATH_MAX];
 
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/mf2hd.aif", path);
 
     // Attempt to open the image file
@@ -161,7 +162,7 @@ TEST_F(OpenImageFixture, open_floptical_v1)
     char path[PATH_MAX];
     char filename[PATH_MAX];
 
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/floptical_v1.aif", path);
 
     // Attempt to open the image file
@@ -218,7 +219,7 @@ TEST_F(OpenImageFixture, open_floptical_v2)
     char path[PATH_MAX];
     char filename[PATH_MAX];
 
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/floptical.aif", path);
 
     // Attempt to open the image file
@@ -275,7 +276,7 @@ TEST_F(OpenImageFixture, open_gigamo_v1)
     char path[PATH_MAX];
     char filename[PATH_MAX];
 
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/gigamo_v1.aif", path);
 
     // Attempt to open the image file
@@ -332,7 +333,7 @@ TEST_F(OpenImageFixture, open_gigamo_v2)
     char path[PATH_MAX];
     char filename[PATH_MAX];
 
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/gigamo.aif", path);
 
     // Attempt to open the image file
@@ -389,7 +390,7 @@ TEST_F(OpenImageFixture, open_hifd_v1)
     char path[PATH_MAX];
     char filename[PATH_MAX];
 
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/hifd_v1.aif", path);
 
     // Attempt to open the image file
@@ -446,7 +447,7 @@ TEST_F(OpenImageFixture, open_hifd_v2)
     char path[PATH_MAX];
     char filename[PATH_MAX];
 
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/hifd.aif", path);
 
     // Attempt to open the image file
@@ -503,7 +504,7 @@ TEST_F(OpenImageFixture, open_mo540_v1)
     char path[PATH_MAX];
     char filename[PATH_MAX];
 
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/mo540_v1.aif", path);
 
     // Attempt to open the image file
@@ -560,7 +561,7 @@ TEST_F(OpenImageFixture, open_mo540_v2)
     char path[PATH_MAX];
     char filename[PATH_MAX];
 
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/mo540.aif", path);
 
     // Attempt to open the image file
@@ -617,7 +618,7 @@ TEST_F(OpenImageFixture, open_mo640_v1)
     char path[PATH_MAX];
     char filename[PATH_MAX];
 
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/mo640_v1.aif", path);
 
     // Attempt to open the image file
@@ -674,7 +675,7 @@ TEST_F(OpenImageFixture, open_mo640_v2)
     char path[PATH_MAX];
     char filename[PATH_MAX];
 
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/mo640.aif", path);
 
     // Attempt to open the image file
@@ -731,7 +732,7 @@ TEST_F(OpenImageFixture, open_cdmode1_v1)
     char path[PATH_MAX];
     char filename[PATH_MAX];
 
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/cdmode1_v1.aif", path);
 
     // Attempt to open the image file
@@ -792,7 +793,7 @@ TEST_F(OpenImageFixture, open_cdmode1_v2)
     char path[PATH_MAX];
     char filename[PATH_MAX];
 
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/cdmode1.aif", path);
 
     // Attempt to open the image file
@@ -853,7 +854,7 @@ TEST_F(OpenImageFixture, open_cdmode2_v1)
     char path[PATH_MAX];
     char filename[PATH_MAX];
 
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/cdmode2_v1.aif", path);
 
     // Attempt to open the image file
@@ -914,7 +915,7 @@ TEST_F(OpenImageFixture, open_cdmode2_v2)
     char path[PATH_MAX];
     char filename[PATH_MAX];
 
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/cdmode2.aif", path);
 
     // Attempt to open the image file

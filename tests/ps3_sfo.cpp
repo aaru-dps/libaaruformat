@@ -13,6 +13,7 @@
 
 #include "decls.h"
 #include "gtest/gtest.h"
+#include "test_paths.h"
 
 extern "C"
 {
@@ -35,7 +36,7 @@ protected:
 
         char path[PATH_MAX];
         char cwd[PATH_MAX];
-        getcwd(cwd, PATH_MAX);
+        aaru_test_data_dir(cwd, PATH_MAX);
         snprintf(path, PATH_MAX, "%s/data/ps3_param.sfo", cwd);
 
         FILE *fp = fopen(path, "rb");

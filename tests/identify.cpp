@@ -24,6 +24,7 @@
 
 #include "../include/aaruformat.h"
 #include "gtest/gtest.h"
+#include "test_paths.h"
 
 // Helper: create a tmpfile containing a crafted AaruHeader with the given magic and version.
 // Returns the FILE* rewound to position 0. Caller must fclose().
@@ -51,7 +52,7 @@ protected:
     char path[PATH_MAX];
     char filename[PATH_MAX];
 
-    void SetUp() override { getcwd(path, PATH_MAX); }
+    void SetUp() override { aaru_test_data_dir(path, PATH_MAX); }
 };
 
 // ---------------------------------------------------------------------------

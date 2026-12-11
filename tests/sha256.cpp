@@ -19,6 +19,7 @@
 
 #include "decls.h"
 #include "gtest/gtest.h"
+#include "test_paths.h"
 #include "sha256.h"
 
 // Test vectors
@@ -75,7 +76,7 @@ protected:
     {
         char path[PATH_MAX];
         char filename[PATH_MAX];
-        getcwd(path, PATH_MAX);
+        aaru_test_data_dir(path, PATH_MAX);
         snprintf(filename, PATH_MAX, "%s/data/random", path);
         FILE *f = fopen(filename, "rb");
         ASSERT_NE(f, nullptr) << "Failed to open random test file";

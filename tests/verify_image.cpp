@@ -23,6 +23,7 @@
 
 #include "../include/aaruformat.h"
 #include "gtest/gtest.h"
+#include "test_paths.h"
 
 // --- Helpers ---
 
@@ -90,7 +91,7 @@ class VerifyImageFixture : public testing::Test
 TEST_F(VerifyImageFixture, verify_floptical_v1)
 {
     char path[PATH_MAX], filename[PATH_MAX];
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/floptical_v1.aif", path);
 
     void *context = aaruf_open(filename, false, NULL);
@@ -103,7 +104,7 @@ TEST_F(VerifyImageFixture, verify_floptical_v1)
 TEST_F(VerifyImageFixture, verify_mf2hd_v1)
 {
     char path[PATH_MAX], filename[PATH_MAX];
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/mf2hd_v1.aif", path);
 
     void *context = aaruf_open(filename, false, NULL);
@@ -116,7 +117,7 @@ TEST_F(VerifyImageFixture, verify_mf2hd_v1)
 TEST_F(VerifyImageFixture, verify_cdmode1_v1)
 {
     char path[PATH_MAX], filename[PATH_MAX];
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/cdmode1_v1.aif", path);
 
     void *context = aaruf_open(filename, false, NULL);
@@ -132,7 +133,7 @@ TEST_F(VerifyImageFixture, verify_cdmode1_v1)
 TEST_F(VerifyImageFixture, verify_floptical_v2)
 {
     char path[PATH_MAX], filename[PATH_MAX];
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/floptical.aif", path);
 
     void *context = aaruf_open(filename, false, NULL);
@@ -145,7 +146,7 @@ TEST_F(VerifyImageFixture, verify_floptical_v2)
 TEST_F(VerifyImageFixture, verify_mf2hd_v2)
 {
     char path[PATH_MAX], filename[PATH_MAX];
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/mf2hd.aif", path);
 
     void *context = aaruf_open(filename, false, NULL);
@@ -158,7 +159,7 @@ TEST_F(VerifyImageFixture, verify_mf2hd_v2)
 TEST_F(VerifyImageFixture, verify_cdmode1_v2)
 {
     char path[PATH_MAX], filename[PATH_MAX];
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/cdmode1.aif", path);
 
     void *context = aaruf_open(filename, false, NULL);
@@ -186,9 +187,9 @@ TEST_F(VerifyImageFixture, verify_garbage_context)
 TEST_F(VerifyImageFixture, verify_corrupt_data_v1)
 {
     char path[PATH_MAX], src[PATH_MAX], dst[PATH_MAX];
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(src, PATH_MAX, "%s/data/floptical_v1.aif", path);
-    snprintf(dst, PATH_MAX, "%s/verify_corrupt_data_v1.aif", path);
+    snprintf(dst, PATH_MAX, "verify_corrupt_data_v1.aif");
 
     ASSERT_TRUE(copy_file(src, dst)) << "Failed to copy fixture";
 
@@ -209,9 +210,9 @@ TEST_F(VerifyImageFixture, verify_corrupt_data_v1)
 TEST_F(VerifyImageFixture, verify_corrupt_data_v2)
 {
     char path[PATH_MAX], src[PATH_MAX], dst[PATH_MAX];
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(src, PATH_MAX, "%s/data/floptical.aif", path);
-    snprintf(dst, PATH_MAX, "%s/verify_corrupt_data_v2.aif", path);
+    snprintf(dst, PATH_MAX, "verify_corrupt_data_v2.aif");
 
     ASSERT_TRUE(copy_file(src, dst)) << "Failed to copy fixture";
 
@@ -232,9 +233,9 @@ TEST_F(VerifyImageFixture, verify_corrupt_data_v2)
 TEST_F(VerifyImageFixture, verify_corrupt_tracks_block)
 {
     char path[PATH_MAX], src[PATH_MAX], dst[PATH_MAX];
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(src, PATH_MAX, "%s/data/cdmode1_v1.aif", path);
-    snprintf(dst, PATH_MAX, "%s/verify_corrupt_tracks.aif", path);
+    snprintf(dst, PATH_MAX, "verify_corrupt_tracks.aif");
 
     ASSERT_TRUE(copy_file(src, dst)) << "Failed to copy fixture";
 
@@ -257,7 +258,7 @@ TEST_F(VerifyImageFixture, verify_corrupt_tracks_block)
 TEST_F(VerifyImageFixture, verify_invalid_index_offset)
 {
     char path[PATH_MAX], filename[PATH_MAX];
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/floptical_v1.aif", path);
 
     void *context = aaruf_open(filename, false, NULL);
@@ -275,7 +276,7 @@ TEST_F(VerifyImageFixture, verify_invalid_index_offset)
 TEST_F(VerifyImageFixture, verify_bad_index_signature)
 {
     char path[PATH_MAX], filename[PATH_MAX];
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/floptical_v1.aif", path);
 
     void *context = aaruf_open(filename, false, NULL);
@@ -296,9 +297,9 @@ TEST_F(VerifyImageFixture, verify_bad_index_signature)
 TEST_F(VerifyImageFixture, verify_created_image)
 {
     char path[PATH_MAX], random_file[PATH_MAX], test_file[PATH_MAX];
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(random_file, PATH_MAX, "%s/data/random", path);
-    snprintf(test_file, PATH_MAX, "%s/verify_roundtrip.aif", path);
+    snprintf(test_file, PATH_MAX, "verify_roundtrip.aif");
 
     FILE *f = fopen(random_file, "rb");
     ASSERT_NE(f, nullptr) << "Failed to open random data file";

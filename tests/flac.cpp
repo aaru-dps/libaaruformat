@@ -26,6 +26,7 @@
 #include "../include/aaruformat/flac.h"
 #include "crc32.h"
 #include "gtest/gtest.h"
+#include "test_paths.h"
 
 #define EXPECTED_CRC32 0xdfbc99bb
 
@@ -42,7 +43,7 @@ protected:
         char path[PATH_MAX];
         char filename[PATH_MAX];
 
-        getcwd(path, PATH_MAX);
+        aaru_test_data_dir(path, PATH_MAX);
         snprintf(filename, PATH_MAX, "%s/data/flac.flac", path);
 
         FILE *file = fopen(filename, "rb");
@@ -227,7 +228,7 @@ TEST_F(flacFixture, flacCompress)
     uint8_t *decmp_buffer = static_cast<uint8_t *>(malloc(decmp_len));
 
     // Read the file
-    getcwd(path, PATH_MAX);
+    aaru_test_data_dir(path, PATH_MAX);
     snprintf(filename, PATH_MAX, "%s/data/audio.bin", path);
 
     FILE *file = fopen(filename, "rb");

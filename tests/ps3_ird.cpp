@@ -12,6 +12,7 @@
 
 #include "decls.h"
 #include "gtest/gtest.h"
+#include "test_paths.h"
 
 extern "C"
 {
@@ -30,7 +31,7 @@ protected:
     void SetUp() override
     {
         char cwd[PATH_MAX];
-        getcwd(cwd, PATH_MAX);
+        aaru_test_data_dir(cwd, PATH_MAX);
         snprintf(ird_path, PATH_MAX, "%s/data/BLES-00905.ird", cwd);
         memset(&ird, 0, sizeof(ird));
     }

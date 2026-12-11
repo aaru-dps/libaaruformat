@@ -22,6 +22,7 @@
 
 #include "../include/aaruformat.h"
 #include "gtest/gtest.h"
+#include "test_paths.h"
 
 #define EXPECTED_CRC64           0xbf09992cc5ede38e
 #define EXPECTED_CRC64_15BYTES   0x797F3766FD93975B
@@ -43,7 +44,7 @@ protected:
         char path[PATH_MAX];
         char filename[PATH_MAX];
 
-        getcwd(path, PATH_MAX);
+        aaru_test_data_dir(path, PATH_MAX);
         snprintf(filename, PATH_MAX, "%s/data/random", path);
 
         FILE *file = fopen(filename, "rb");

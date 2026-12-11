@@ -105,8 +105,11 @@ cmake --build .
 ### Running Tests
 ```bash
 cd build
-ctest --verbose
+ctest -j$(nproc) --output-on-failure
 ```
+Tests can run in parallel: each one runs in its own working directory, `tests/work/<suite>.<test>` (see
+`tests/test_main.cpp`), removed when it passes and kept with its files when it fails. Test data is read from the
+directory the tests start in, through `aaru_test_data_dir()` (`tests/test_paths.h`), never through `getcwd()`.
 
 ### Generating Documentation
 ```bash
@@ -226,7 +229,7 @@ Test data files are in `tests/data/`.
 
 3. **Thread safety**: The library is not thread-safe. Each context should be used from a single thread.
 
-4. **Test before committing**: Always run `ctest --verbose` after making changes.
+4. **Test before committing**: Always run `ctest -j$(nproc) --output-on-failure` after making changes.
 
 5. **Cross-platform**: Changes must work on all supported platforms. Avoid platform-specific code without appropriate guards.
 
