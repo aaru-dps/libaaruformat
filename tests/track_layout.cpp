@@ -996,3 +996,76 @@ TEST_F(TrackLayoutFixture, SkewTable)
     remove(kFilename);
 }
 
+
+/// Some systems record head 0 in the IDs of both sides: a mapping that does not check the ID head maps them.
+TEST_F(TrackLayoutFixture, MappingFlagsSkipIdChecks)
+{
+    const char *kFilename = "test_track_layout_flags.aif";
+
+    TrackLayoutMapping mapping = Mapping(0, kFloppyMappingRegionUser, 0, 39, 0, 1, 9, 1);
+    mapping.flags              = 0x04;
+
+    void *ctx = Create(kFilename, DOS_525_DS_DD_9, 720);
+    ASSERT_NE(ctx, nullptr);
+    EXPECT_EQ(aaruf_set_floppy_mappings(ctx, &mapping, 1), AARUF_ERROR_INVALID_FLOPPY_MAPPING) << "unknown flag";
+
+    // Track 2 of side 1, its IDs saying head 0 and cylinder 7
+    std::vector<FloppySectorInfo> sectors;
+    std::vector<uint8_t>          data;
+    for(uint16_t id = 1; id <= 9; id++)
+    {
+        const auto bytes = Pattern(512, static_cast<uint8_t>(id));
+        sectors.push_back(Sector(7, 0, id, 2, 0, SectorStatusDumped, static_cast<uint32_t>(data.size()), 512));
+        data.insert(data.end(), bytes.begin(), bytes.end());
+    }
+    const FloppyTrackInfo info = Track(1, 2);
+
+    // Checking only the cylinder leaves them in the overflow area
+    mapping.flags = kFloppyMappingAnyIdHead;
+    ASSERT_EQ(aaruf_set_floppy_mappings(ctx, &mapping, 1), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_write_floppy_track(ctx, &info, sectors.data(), sectors.size(), data.data(), data.size()),
+              AARUF_STATUS_OK);
+    auto layout = Layout(ctx, 1, 2, nullptr);
+    ASSERT_EQ(layout.size(), 9u);
+    EXPECT_EQ(layout[0].addressKind, kFloppyAddressOverflow);
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+
+    ctx = Create(kFilename, DOS_525_DS_DD_9, 720);
+    ASSERT_NE(ctx, nullptr);
+    mapping.flags = kFloppyMappingAnyIdHead | kFloppyMappingAnyIdCylinder;
+    ASSERT_EQ(aaruf_set_floppy_mappings(ctx, &mapping, 1), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_write_floppy_track(ctx, &info, sectors.data(), sectors.size(), data.data(), data.size()),
+              AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+    EXPECT_EQ(aaruf_verify_image(ctx), AARUF_STATUS_OK);
+
+    TrackLayoutMapping stored[2];
+    size_t             count = 2;
+    ASSERT_EQ(aaruf_get_floppy_mappings(ctx, stored, &count), AARUF_STATUS_OK);
+    ASSERT_EQ(count, 1u);
+    EXPECT_EQ(stored[0].flags, kFloppyMappingAnyIdHead | kFloppyMappingAnyIdCylinder);
+
+    FloppyTrackInfo stored_info;
+    layout = Layout(ctx, 1, 2, &stored_info);
+    ASSERT_EQ(layout.size(), 9u);
+    EXPECT_TRUE(stored_info.flags & kFloppyTrackMapped);
+
+    for(uint16_t id = 1; id <= 9; id++)
+    {
+        EXPECT_EQ(layout[id - 1].addressKind, kFloppyAddressUser) << id;
+        EXPECT_EQ(layout[id - 1].sectorAddress, (2u * 2u + 1u) * 9u + id - 1u) << id;
+        EXPECT_EQ(layout[id - 1].idHead, 0) << id;
+
+        uint8_t status = 0;
+        int32_t res    = 0;
+        EXPECT_EQ(ReadSector(ctx, (2 * 2 + 1) * 9 + id - 1, &status, &res), Pattern(512, static_cast<uint8_t>(id)))
+            << id;
+    }
+
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}

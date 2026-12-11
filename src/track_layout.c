@@ -48,6 +48,7 @@ TL_CHECK(header_size, sizeof(TrackLayoutHeader) == 56);
 TL_CHECK(mapping_size, sizeof(TrackLayoutMapping) == 32);
 TL_CHECK(mapping_region, offsetof(TrackLayoutMapping, region) == 22);
 TL_CHECK(mapping_skew_table, offsetof(TrackLayoutMapping, skewTable) == 25);
+TL_CHECK(mapping_flags, offsetof(TrackLayoutMapping, flags) == 26);
 TL_CHECK(skew_table_size, sizeof(TrackLayoutSkewTable) == 8);
 TL_CHECK(track_size, sizeof(TrackLayoutTrack) == 32);
 TL_CHECK(track_encoding, offsetof(TrackLayoutTrack, encoding) == 16);
@@ -195,7 +196,7 @@ static uint64_t tl_mapping_sectors(const TrackLayoutMapping *mapping)
 
 /**
  * Address a mapping gives to a sector, if it covers it. Only subtrack 0 is ever covered, and only when the ID's
- * cylinder and head are the physical ones: the caller checks both.
+ * cylinder and head are the physical ones, unless the mapping's flags say they are not checked: the caller checks.
  */
 bool track_layout_mapping_address(const TrackLayoutMapping *mapping, const uint16_t *skew, const uint32_t head,
                                   const uint16_t track, const uint16_t id_sector, uint64_t *address)
@@ -301,7 +302,9 @@ static bool tl_mapping_well_formed(const TrackLayoutMapping *mapping)
     if(mapping->order > kFloppyTrackOrderSidesSerpentine) return false;
     if(mapping->sizeCode > 7) return false;
 
-    for(int i = 0; i < 6; i++)
+    if(mapping->flags & ~(kFloppyMappingAnyIdCylinder | kFloppyMappingAnyIdHead)) return false;
+
+    for(int i = 0; i < 5; i++)
         if(mapping->reserved[i] != 0) return false;
 
     // The last address must not overflow 64 bits
@@ -420,7 +423,7 @@ static bool tl_nothing_written(const aaruformat_context *ctx)
  * overflow area. The set is validated as a whole, and rejected without changing anything, unless:
  * - it has at most 255 mappings (none clears them);
  * - every mapping is well formed: ranges in order, sizes not zero, the last sector ID fits in 16 bits, known region
- *   and order, a size code up to 7, reserved bytes 0, and addresses that fit in 64 bits;
+ *   and order, a size code up to 7, known flags, reserved bytes 0, and addresses that fit in 64 bits;
  * - no (track, head, sector ID) is covered by two mappings;
  * - within each region the addresses form one run from 0, without gaps or overlaps.
  *
@@ -688,12 +691,15 @@ static bool tl_canonical_address(const aaruformat_context *ctx, const uint32_t h
                                  const uint8_t subtrack, const FloppySectorInfo *sector, uint64_t *address)
 {
     if(subtrack != 0 || sector->flags & kFloppySectorNoIdField) return false;
-    if(sector->idCylinder != track || sector->idHead != head) return false;
 
     for(uint8_t i = 0; i < ctx->floppy_mapping_count; i++)
     {
         const TrackLayoutMapping *mapping = &ctx->floppy_mappings[i];
         uint64_t                  relative;
+
+        // The ID's cylinder and head must be the physical ones, unless the mapping does not check them
+        if(!(mapping->flags & kFloppyMappingAnyIdCylinder) && sector->idCylinder != track) continue;
+        if(!(mapping->flags & kFloppyMappingAnyIdHead) && sector->idHead != head) continue;
 
         if(!track_layout_mapping_address(mapping, track_layout_mapping_skew(ctx, mapping), head, track,
                                          sector->idSector, &relative))

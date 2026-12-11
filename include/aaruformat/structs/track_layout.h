@@ -98,7 +98,8 @@ typedef struct TrackLayoutMapping
     uint8_t  order;            ///< FloppyTrackOrder.
     uint8_t  sizeCode;         ///< Expected N (size code) of the sectors.
     uint8_t  skewTable;        ///< Sector skew table (1-based), 0 for none: see TrackLayoutSkewTable.
-    uint8_t  reserved[6];      ///< Must be 0.
+    uint8_t  flags;            ///< FloppyMappingFlags: ID fields not checked.
+    uint8_t  reserved[5];      ///< Must be 0.
 } TrackLayoutMapping;
 
 /**

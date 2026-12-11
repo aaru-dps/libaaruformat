@@ -1179,6 +1179,19 @@ typedef enum
     kFloppyTrackOrderSidesSerpentine = 2   ///< As SidesSequential, but odd heads run from the last cylinder down
 } FloppyTrackOrder;
 
+/** \enum FloppyMappingFlags
+ *  \brief How a floppy mapping matches the ID fields of the sectors it covers. Stored as uint8_t.
+ *
+ *  A mapping covers a sector whose ID cylinder and head are its physical track and head, unless a flag says otherwise:
+ *  some systems record the same head on both sides, or swap them.
+ */
+typedef enum
+{
+    kFloppyMappingNone          = 0x00,  ///< ID cylinder and head must be the physical ones
+    kFloppyMappingAnyIdCylinder = 0x01,  ///< The ID cylinder is not checked
+    kFloppyMappingAnyIdHead     = 0x02   ///< The ID head is not checked
+} FloppyMappingFlags;
+
 /** \enum FloppyAddressKind
  *  \brief Kind of address a physical floppy sector has. Stored as uint8_t.
  */
