@@ -27,12 +27,15 @@
  * records, which are written as a single track layout block (TKLY) when the image is closed.
  */
 
+#include <inttypes.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include <aaruformat.h>
+#include "erasure_internal.h"
 #include "internal.h"
 #include "log.h"
 #include "uthash.h"
@@ -1762,4 +1765,484 @@ AARU_EXPORT int32_t AARU_CALL aaruf_floppy_address_to_slot(const void *context, 
         }
 
     return AARUF_ERROR_SECTOR_NOT_FOUND;
+}
+
+/* ------------------------------------------------------------------------------------------------------------------ */
+/* On disk: the track layout block (TKLY)                                                                             */
+/* ------------------------------------------------------------------------------------------------------------------ */
+
+/**
+ * @brief Writes the track layout block when the image is closed, replacing any earlier one in the index.
+ *
+ * The payload is the mappings, the tracks sorted by head, track and subtrack, and every track's sectors in physical
+ * order, compressed as a whole. An image with neither mappings nor tracks gets no block, and loses the feature bit.
+ */
+int32_t write_track_layout(aaruformat_context *ctx)
+{
+    TRACE("Entering write_track_layout(%p)", ctx);
+
+    for(int k = (int)utarray_len(ctx->index_entries) - 1; k >= 0; k--)
+    {
+        const IndexEntry *entry = (IndexEntry *)utarray_eltptr(ctx->index_entries, k);
+        if(entry && entry->blockType == TrackLayoutBlock) utarray_erase(ctx->index_entries, k, 1);
+    }
+
+    ctx->dirty_index_block = true;
+
+    uint32_t                track_count = 0;
+    TrackLayoutTrackEntry **sorted      = track_layout_sorted(ctx, &track_count);
+
+    if(track_count > 0 && sorted == NULL) return AARUF_ERROR_NOT_ENOUGH_MEMORY;
+
+    if(track_count == 0 && ctx->floppy_mapping_count == 0)
+    {
+        ctx->header.featureCompatibleRo &= ~(uint64_t)AARU_FEATURE_ROCOMPAT_TRACK_LAYOUT;
+        ctx->dirty_track_layout = false;
+        TRACE("Exiting write_track_layout() = AARUF_STATUS_OK (no track layout)");
+        return AARUF_STATUS_OK;
+    }
+
+    uint64_t sector_count = 0;
+    for(uint32_t t = 0; t < track_count; t++) sector_count += sorted[t]->info.sectorCount;
+
+    const size_t mappings_size = ctx->floppy_mapping_count * sizeof(TrackLayoutMapping);
+    const size_t tracks_size   = track_count * sizeof(TrackLayoutTrack);
+    const size_t payload_size  = mappings_size + tracks_size + (size_t)sector_count * sizeof(TrackLayoutSector);
+    uint8_t     *payload       = calloc(1, payload_size);
+
+    if(payload == NULL)
+    {
+        free(sorted);
+        return AARUF_ERROR_NOT_ENOUGH_MEMORY;
+    }
+
+    if(mappings_size > 0) memcpy(payload, ctx->floppy_mappings, mappings_size);
+
+    uint64_t first = 0;
+
+    for(uint32_t t = 0; t < track_count; t++)
+    {
+        const TrackLayoutTrackEntry *entry = sorted[t];
+        TrackLayoutTrack             track;
+
+        memset(&track, 0, sizeof(TrackLayoutTrack));
+        track.firstSector  = first;
+        track.head         = entry->info.head;
+        track.track        = entry->info.track;
+        track.subtrack     = entry->info.subtrack;
+        track.encoding     = entry->info.encoding;
+        track.flags        = entry->info.flags;
+        track.sectorCount  = entry->info.sectorCount;
+        track.dataRateKbps = entry->info.dataRateKbps;
+        track.rpm          = entry->info.rpm;
+
+        memcpy(payload + mappings_size + t * sizeof(TrackLayoutTrack), &track, sizeof(TrackLayoutTrack));
+
+        if(entry->info.sectorCount > 0)
+            memcpy(payload + mappings_size + tracks_size + first * sizeof(TrackLayoutSector), entry->sectors,
+                   entry->info.sectorCount * sizeof(TrackLayoutSector));
+
+        first += entry->info.sectorCount;
+    }
+
+    free(sorted);
+
+    TrackLayoutHeader header;
+    memset(&header, 0, sizeof(TrackLayoutHeader));
+    header.identifier = TrackLayoutBlock;
+    header.mappings   = ctx->floppy_mapping_count;
+    header.tracks     = track_count;
+    header.sectors    = sector_count;
+    header.length     = payload_size;
+    header.crc64      = aaruf_crc64_data(payload, payload_size);
+    header.compression =
+        ctx->compression_enabled ? (ctx->use_zstd ? kCompressionZstd : kCompressionLzma) : kCompressionNone;
+
+    uint8_t *buffer                                  = payload;
+    size_t   cmp_size                                = payload_size;
+    uint8_t  lzma_properties[LZMA_PROPERTIES_LENGTH] = {0};
+
+    if(header.compression != kCompressionNone)
+    {
+        buffer = calloc(1, payload_size * 2 + 1024);
+
+        if(buffer == NULL)
+        {
+            buffer             = payload;
+            header.compression = kCompressionNone;
+        }
+        else if(header.compression == kCompressionZstd)
+        {
+            cmp_size = aaruf_zstd_encode_buffer(buffer, payload_size * 2 + 1024, payload, payload_size, ctx->zstd_level,
+                                                ctx->num_threads);
+            if(cmp_size == 0) cmp_size = payload_size;
+        }
+        else
+        {
+            cmp_size          = payload_size * 2 + 1024;
+            size_t props_size = LZMA_PROPERTIES_LENGTH;
+            if(aaruf_lzma_encode_buffer(buffer, &cmp_size, payload, payload_size, lzma_properties, &props_size, 9,
+                                        ctx->lzma_dict_size, 4, 0, 2, 273, LZMA_THREADS(ctx)) != 0)
+                cmp_size = payload_size;
+        }
+
+        if(header.compression != kCompressionNone && cmp_size >= payload_size)
+        {
+            free(buffer);
+            buffer             = payload;
+            cmp_size           = payload_size;
+            header.compression = kCompressionNone;
+        }
+    }
+
+    header.cmpCrc64  = header.compression == kCompressionNone ? header.crc64 : aaruf_crc64_data(buffer, cmp_size);
+    header.cmpLength = cmp_size + (header.compression == kCompressionLzma ? LZMA_PROPERTIES_LENGTH : 0);
+
+    if(header.compression == kCompressionZstd) ctx->has_zstd_blocks = true;
+
+    aaruf_fseek(ctx->imageStream, 0, SEEK_END);
+    aaru_off_t     position       = aaruf_ftell(ctx->imageStream);
+    const uint64_t alignment_mask = (1ULL << ctx->user_data_ddt_header.blockAlignmentShift) - 1;
+
+    if(position & alignment_mask)
+    {
+        position = (aaru_off_t)((uint64_t)position + alignment_mask & ~alignment_mask);
+        aaruf_fseek(ctx->imageStream, position, SEEK_SET);
+    }
+
+    bool ok = fwrite(&header, sizeof(TrackLayoutHeader), 1, ctx->imageStream) == 1;
+    if(ok && header.compression == kCompressionLzma)
+        ok = fwrite(lzma_properties, LZMA_PROPERTIES_LENGTH, 1, ctx->imageStream) == 1;
+    if(ok && cmp_size > 0) ok = fwrite(buffer, cmp_size, 1, ctx->imageStream) == 1;
+
+    if(buffer != payload) free(buffer);
+    free(payload);
+
+    if(!ok)
+    {
+        FATAL("Could not write the track layout block");
+        return AARUF_ERROR_CANNOT_WRITE_BLOCK_DATA;
+    }
+
+    IndexEntry index_entry;
+    index_entry.blockType = TrackLayoutBlock;
+    index_entry.dataType  = kDataTypeUserData;
+    index_entry.offset    = (uint64_t)position;
+    utarray_push_back(ctx->index_entries, &index_entry);
+
+    ctx->header.featureCompatibleRo |= AARU_FEATURE_ROCOMPAT_TRACK_LAYOUT;
+    ctx->dirty_track_layout = false;
+
+    TRACE("Exiting write_track_layout() = AARUF_STATUS_OK (%u tracks, %" PRIu64 " sectors at %" PRIu64 ")",
+          track_count, sector_count, (uint64_t)position);
+    return AARUF_STATUS_OK;
+}
+
+/** Track layout parsed from a block, before it replaces the context's. */
+typedef struct
+{
+    TrackLayoutMapping    *mappings;
+    uint8_t                mapping_count;
+    uint64_t               mapped_overflow;
+    uint64_t               next_loose;
+    TrackLayoutTrackEntry *tracks;
+} TrackLayoutLoaded;
+
+static void tl_free_loaded(TrackLayoutLoaded *loaded)
+{
+    TrackLayoutTrackEntry *entry = NULL;
+    TrackLayoutTrackEntry *tmp   = NULL;
+
+    HASH_ITER(hh, loaded->tracks, entry, tmp)
+    {
+        HASH_DEL(loaded->tracks, entry);
+        track_layout_free_entry(entry);
+    }
+
+    free(loaded->mappings);
+    memset(loaded, 0, sizeof(TrackLayoutLoaded));
+}
+
+/** Reads the block at offset as it is on disk: header and compressed payload. */
+static int32_t tl_read_raw_block(aaruformat_context *ctx, const uint64_t offset, uint8_t **raw, size_t *raw_length)
+{
+    TrackLayoutHeader header;
+
+    *raw        = NULL;
+    *raw_length = 0;
+
+    if(aaruf_fseek(ctx->imageStream, (aaru_off_t)offset, SEEK_SET) != 0 ||
+       fread(&header, 1, sizeof(TrackLayoutHeader), ctx->imageStream) != sizeof(TrackLayoutHeader))
+        return AARUF_ERROR_CANNOT_READ_BLOCK;
+
+    if(header.identifier != TrackLayoutBlock || header.cmpLength > UINT32_MAX) return AARUF_ERROR_CANNOT_READ_BLOCK;
+
+    const size_t length = sizeof(TrackLayoutHeader) + (size_t)header.cmpLength;
+    uint8_t     *buffer = malloc(length);
+    if(buffer == NULL) return AARUF_ERROR_NOT_ENOUGH_MEMORY;
+
+    memcpy(buffer, &header, sizeof(TrackLayoutHeader));
+
+    if(header.cmpLength > 0 &&
+       fread(buffer + sizeof(TrackLayoutHeader), 1, (size_t)header.cmpLength, ctx->imageStream) != header.cmpLength)
+    {
+        free(buffer);
+        return AARUF_ERROR_CANNOT_READ_BLOCK;
+    }
+
+    *raw        = buffer;
+    *raw_length = length;
+    return AARUF_STATUS_OK;
+}
+
+/** Decompresses and checks a block, and builds its tracks. */
+static int32_t tl_parse_block(const aaruformat_context *ctx, const uint8_t *raw, const size_t raw_length,
+                              TrackLayoutLoaded *loaded)
+{
+    TrackLayoutHeader header;
+
+    memset(loaded, 0, sizeof(TrackLayoutLoaded));
+
+    if(raw_length < sizeof(TrackLayoutHeader)) return AARUF_ERROR_CANNOT_READ_BLOCK;
+
+    memcpy(&header, raw, sizeof(TrackLayoutHeader));
+
+    if(header.identifier != TrackLayoutBlock || header.cmpLength > raw_length - sizeof(TrackLayoutHeader) ||
+       header.length > UINT32_MAX || header.tracks > UINT32_MAX / sizeof(TrackLayoutTrack))
+        return AARUF_ERROR_CANNOT_READ_BLOCK;
+
+    const uint64_t expected = (uint64_t)header.mappings * sizeof(TrackLayoutMapping) +
+                              (uint64_t)header.tracks * sizeof(TrackLayoutTrack) +
+                              header.sectors * sizeof(TrackLayoutSector);
+
+    if(header.sectors > UINT32_MAX || expected != header.length) return AARUF_ERROR_CANNOT_READ_BLOCK;
+
+    const uint8_t *cmp        = raw + sizeof(TrackLayoutHeader);
+    size_t         cmp_length = (size_t)header.cmpLength;
+    const uint8_t *props      = NULL;
+
+    if(header.compression == kCompressionLzma)
+    {
+        if(cmp_length <= LZMA_PROPERTIES_LENGTH) return AARUF_ERROR_CANNOT_READ_BLOCK;
+
+        props = cmp;
+        cmp += LZMA_PROPERTIES_LENGTH;
+        cmp_length -= LZMA_PROPERTIES_LENGTH;
+    }
+
+    if(aaruf_crc64_data(cmp, cmp_length) != header.cmpCrc64) return AARUF_ERROR_INVALID_BLOCK_CRC;
+
+    uint8_t *payload = malloc(header.length == 0 ? 1 : (size_t)header.length);
+    if(payload == NULL) return AARUF_ERROR_NOT_ENOUGH_MEMORY;
+
+    int32_t res = AARUF_STATUS_OK;
+
+    switch(header.compression)
+    {
+        case kCompressionNone:
+            if(cmp_length != header.length)
+                res = AARUF_ERROR_CANNOT_READ_BLOCK;
+            else if(cmp_length > 0)
+                memcpy(payload, cmp, cmp_length);
+            break;
+        case kCompressionLzma:
+        {
+            size_t dst_size = (size_t)header.length;
+            size_t src_size = cmp_length;
+            if(aaruf_lzma_decode_buffer(payload, &dst_size, cmp, &src_size, props, LZMA_PROPERTIES_LENGTH) != 0 ||
+               dst_size != header.length)
+                res = AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK;
+            break;
+        }
+        case kCompressionZstd:
+            if(aaruf_zstd_decode_buffer(payload, (size_t)header.length, cmp, cmp_length) != header.length)
+                res = AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK;
+            break;
+        default:
+            res = AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK;
+            break;
+    }
+
+    if(res == AARUF_STATUS_OK && aaruf_crc64_data(payload, (size_t)header.length) != header.crc64)
+        res = AARUF_ERROR_INVALID_BLOCK_CRC;
+
+    const size_t mappings_size = header.mappings * sizeof(TrackLayoutMapping);
+    const size_t tracks_size   = (size_t)header.tracks * sizeof(TrackLayoutTrack);
+
+    // The mappings must be a valid set, as aaruf_set_floppy_mappings() would take it
+    uint64_t user_end = 0;
+    bool     has_user = false;
+
+    if(res == AARUF_STATUS_OK && header.mappings > 0)
+    {
+        loaded->mappings = malloc(mappings_size);
+
+        if(loaded->mappings == NULL)
+            res = AARUF_ERROR_NOT_ENOUGH_MEMORY;
+        else
+        {
+            memcpy(loaded->mappings, payload, mappings_size);
+            loaded->mapping_count = header.mappings;
+
+            if(!tl_validate_mappings(loaded->mappings, header.mappings, &user_end, &loaded->mapped_overflow,
+                                     &has_user))
+                res = AARUF_ERROR_CANNOT_READ_BLOCK;
+        }
+    }
+
+    loaded->next_loose = loaded->mapped_overflow;
+
+    const uint64_t total = ctx->no_user_data_ddt ? 0
+                                                 : ctx->user_data_ddt_header.negative + ctx->image_info.Sectors +
+                                                       ctx->user_data_ddt_header.overflow;
+    const uint64_t overflow_start = ctx->user_data_ddt_header.negative + ctx->image_info.Sectors;
+
+    for(uint32_t t = 0; res == AARUF_STATUS_OK && t < header.tracks; t++)
+    {
+        TrackLayoutTrack track;
+        memcpy(&track, payload + mappings_size + t * sizeof(TrackLayoutTrack), sizeof(TrackLayoutTrack));
+
+        if(track.firstSector + track.sectorCount > header.sectors)
+        {
+            res = AARUF_ERROR_CANNOT_READ_BLOCK;
+            break;
+        }
+
+        TrackLayoutTrackEntry *entry = calloc(1, sizeof(TrackLayoutTrackEntry));
+
+        if(entry == NULL || !track_layout_reserve(entry, track.sectorCount))
+        {
+            free(entry);
+            res = AARUF_ERROR_NOT_ENOUGH_MEMORY;
+            break;
+        }
+
+        entry->key               = track_layout_key(track.head, track.track, track.subtrack);
+        entry->info.head         = track.head;
+        entry->info.track        = track.track;
+        entry->info.subtrack     = track.subtrack;
+        entry->info.encoding     = track.encoding;
+        entry->info.flags        = track.flags;
+        entry->info.sectorCount  = track.sectorCount;
+        entry->info.dataRateKbps = track.dataRateKbps;
+        entry->info.rpm          = track.rpm;
+
+        TrackLayoutTrackEntry *duplicate = NULL;
+        HASH_FIND(hh, loaded->tracks, &entry->key, sizeof(entry->key), duplicate);
+
+        if(duplicate != NULL)
+        {
+            track_layout_free_entry(entry);
+            res = AARUF_ERROR_CANNOT_READ_BLOCK;
+            break;
+        }
+
+        HASH_ADD(hh, loaded->tracks, key, sizeof(entry->key), entry);
+
+        if(track.sectorCount > 0)
+            memcpy(entry->sectors,
+                   payload + mappings_size + tracks_size + track.firstSector * sizeof(TrackLayoutSector),
+                   track.sectorCount * sizeof(TrackLayoutSector));
+
+        for(uint32_t i = 0; i < track.sectorCount; i++)
+        {
+            const TrackLayoutSector *sector = &entry->sectors[i];
+
+            if(sector->ddtIndex == UINT64_MAX) continue;
+
+            // Every address must be inside the DDT
+            if(sector->ddtIndex >= total)
+            {
+                res = AARUF_ERROR_CANNOT_READ_BLOCK;
+                break;
+            }
+
+            // Overflow addresses past the ones the mappings reserve are the track's own loose addresses
+            if(sector->twinIndex == 0 && sector->ddtIndex >= overflow_start &&
+               sector->ddtIndex - overflow_start >= loaded->mapped_overflow)
+            {
+                const uint64_t loose = sector->ddtIndex - overflow_start;
+
+                if(!tl_own_loose(entry, loose))
+                {
+                    res = AARUF_ERROR_NOT_ENOUGH_MEMORY;
+                    break;
+                }
+
+                if(loose + 1 > loaded->next_loose) loaded->next_loose = loose + 1;
+            }
+        }
+    }
+
+    free(payload);
+
+    if(res != AARUF_STATUS_OK) tl_free_loaded(loaded);
+
+    return res;
+}
+
+/** Loads the block at offset, trying erasure coding recovery when it is damaged. */
+static int32_t tl_load(aaruformat_context *ctx, const uint64_t offset, TrackLayoutLoaded *loaded)
+{
+    uint8_t *raw        = NULL;
+    size_t   raw_length = 0;
+    int32_t  res        = tl_read_raw_block(ctx, offset, &raw, &raw_length);
+
+    if(res == AARUF_STATUS_OK) res = tl_parse_block(ctx, raw, raw_length, loaded);
+
+    free(raw);
+
+    if(res == AARUF_STATUS_OK || !ctx->ec_recovery_available) return res;
+
+    uint8_t *recovered      = NULL;
+    uint32_t recovered_size = 0;
+
+    if(ec_recover_meta_block(ctx, offset, &recovered, &recovered_size) != AARUF_STATUS_OK || recovered == NULL)
+        return res;
+
+    TRACE("EC recovery succeeded for the track layout block at offset %" PRIu64, offset);
+
+    res = tl_parse_block(ctx, recovered, recovered_size, loaded);
+    free(recovered);
+    return res;
+}
+
+/**
+ * @brief Loads the track layout block indexed by entry into the context.
+ *
+ * A damaged block is not fatal: every sector stays readable by address, so the image is opened without its layout.
+ */
+void process_track_layout(aaruformat_context *ctx, const IndexEntry *entry)
+{
+    TRACE("Entering process_track_layout(%p, %" PRIu64 ")", ctx, entry->offset);
+
+    TrackLayoutLoaded loaded;
+    const int32_t     res = tl_load(ctx, entry->offset, &loaded);
+
+    if(res != AARUF_STATUS_OK)
+    {
+        FATAL("Could not load the track layout at %" PRIu64 " (%d), opening without it", entry->offset, res);
+        return;
+    }
+
+    free_track_layout(ctx);
+    ctx->track_layout           = loaded.tracks;
+    ctx->floppy_mappings        = loaded.mappings;
+    ctx->floppy_mapping_count   = loaded.mapping_count;
+    ctx->floppy_mapped_overflow = loaded.mapped_overflow;
+    ctx->floppy_next_loose      = loaded.next_loose;
+    ctx->dirty_track_layout     = false;
+
+    TRACE("Exiting process_track_layout(): %u tracks", HASH_COUNT(ctx->track_layout));
+}
+
+/** @brief Verifies the track layout block at offset: CRCs, structure, mappings and addresses. */
+int32_t verify_track_layout(aaruformat_context *ctx, const uint64_t offset)
+{
+    TrackLayoutLoaded loaded;
+    const int32_t     res = tl_load(ctx, offset, &loaded);
+
+    if(res == AARUF_STATUS_OK) tl_free_loaded(&loaded);
+
+    return res;
 }

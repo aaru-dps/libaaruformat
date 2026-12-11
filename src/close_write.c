@@ -5659,6 +5659,13 @@ int32_t aaruf_finalize_write(aaruformat_context *ctx)
         if(res != AARUF_STATUS_OK) return res;
     }
 
+    // Write the floppy track layout (after the DDTs, which hold the addresses it refers to)
+    if(ctx->dirty_track_layout)
+    {
+        res = write_track_layout(ctx);
+        if(res != AARUF_STATUS_OK) return res;
+    }
+
     // Finalize checksums and write checksum block
     if(ctx->dirty_checksum_block) write_checksum_block(ctx);
 

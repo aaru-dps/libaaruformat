@@ -525,6 +525,14 @@ AARU_EXPORT int32_t AARU_CALL aaruf_verify_image(void *context)
                     goto cleanup;
                 }
                 break;
+            case TrackLayoutBlock:
+                status = verify_track_layout(ctx, entry->offset);
+                if(status != AARUF_STATUS_OK)
+                {
+                    FATAL("Track layout block at %" PRIu64 " failed verification", entry->offset);
+                    goto cleanup;
+                }
+                break;
             default:
                 TRACE("Ignoring block type %4.4s", (char *)&entry->blockType);
                 break;

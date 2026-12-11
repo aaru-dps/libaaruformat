@@ -129,6 +129,9 @@ TrackLayoutTrackEntry *track_layout_find(const aaruformat_context *ctx, uint32_t
 TrackLayoutTrackEntry *track_layout_get(aaruformat_context *ctx, uint32_t head, uint16_t track, uint8_t subtrack);
 bool                  track_layout_reserve(TrackLayoutTrackEntry *entry, uint32_t count);
 TrackLayoutTrackEntry **track_layout_sorted(const aaruformat_context *ctx, uint32_t *count);
+int32_t write_track_layout(aaruformat_context *ctx);
+void    process_track_layout(aaruformat_context *ctx, const IndexEntry *entry);
+int32_t verify_track_layout(aaruformat_context *ctx, uint64_t offset);
 void track_layout_note_lba_write(aaruformat_context *ctx, uint64_t sector_address);
 bool track_layout_mapping_address(const TrackLayoutMapping *mapping, uint32_t head, uint16_t track, uint16_t id_sector,
                                   uint64_t *address);
