@@ -1258,3 +1258,508 @@ void track_layout_note_lba_write(aaruformat_context *ctx, const uint64_t sector_
         return;
     }
 }
+
+/* ------------------------------------------------------------------------------------------------------------------ */
+/* Reading                                                                                                            */
+/* ------------------------------------------------------------------------------------------------------------------ */
+
+/** Reads the data of one physical sector; long reads fall back to plain ones on media with no long sectors. */
+static int32_t tl_read_sector_data(aaruformat_context *ctx, const uint64_t address, const uint32_t twin,
+                                   const bool long_sector, uint8_t *data, uint32_t *length, uint8_t *status)
+{
+    int32_t res = AARUF_ERROR_INCORRECT_MEDIA_TYPE;
+
+    if(long_sector)
+        res = twin == 0 ? aaruf_read_sector_long(ctx, address, false, data, length, status)
+                        : aaruf_read_sector_twin_long(ctx, address, false, twin, data, length, status);
+
+    if(res == AARUF_ERROR_INCORRECT_MEDIA_TYPE)
+        res = twin == 0 ? aaruf_read_sector(ctx, address, false, data, length, status)
+                        : aaruf_read_sector_twin(ctx, address, false, twin, data, length, status);
+
+    return res;
+}
+
+/**
+ * Fills the public record of a slot, with its data length and status. A sector with no data field, or one not
+ * dumped, has length 0.
+ */
+static int32_t tl_sector_info(aaruformat_context *ctx, const TrackLayoutTrackEntry *entry, const uint32_t slot,
+                              const bool long_sector, FloppySectorInfo *info)
+{
+    const TrackLayoutSector *record = &entry->sectors[slot];
+
+    memset(info, 0, sizeof(FloppySectorInfo));
+    info->bitOffset     = record->bitOffset;
+    info->dataBitOffset = record->dataBitOffset;
+    info->twinIndex     = record->twinIndex;
+    info->idCylinder    = record->idCylinder;
+    info->idSector      = record->idSector;
+    info->flags         = record->flags;
+    info->encoding      = record->encoding;
+    info->idHead        = record->idHead;
+    info->idSizeCode    = record->idSizeCode;
+    info->idFormat      = record->idFormat;
+    info->status        = SectorStatusNotDumped;
+
+    if(record->ddtIndex == UINT64_MAX)
+    {
+        info->addressKind = kFloppyAddressNone;
+        return AARUF_STATUS_OK;
+    }
+
+    info->sectorAddress = tl_address_of_index(ctx, record->ddtIndex);
+    info->addressKind   = info->sectorAddress >= ctx->image_info.Sectors ? kFloppyAddressOverflow : kFloppyAddressUser;
+
+    uint32_t length = 0;
+    uint8_t  status = SectorStatusNotDumped;
+    int32_t  res    = tl_read_sector_data(ctx, info->sectorAddress, record->twinIndex, long_sector, NULL, &length,
+                                          &status);
+
+    info->status = status;
+
+    if(res == AARUF_STATUS_SECTOR_NOT_DUMPED || status == SectorStatusNotDumped) return AARUF_STATUS_OK;
+
+    if(res != AARUF_ERROR_BUFFER_TOO_SMALL && res != AARUF_STATUS_OK) return res;
+
+    info->length = length;
+    return AARUF_STATUS_OK;
+}
+
+static int tl_compare_tracks(const void *a, const void *b)
+{
+    const TrackLayoutTrackEntry *ta = *(TrackLayoutTrackEntry *const *)a;
+    const TrackLayoutTrackEntry *tb = *(TrackLayoutTrackEntry *const *)b;
+
+    if(ta->info.head != tb->info.head) return ta->info.head < tb->info.head ? -1 : 1;
+    if(ta->info.track != tb->info.track) return ta->info.track < tb->info.track ? -1 : 1;
+    if(ta->info.subtrack != tb->info.subtrack) return ta->info.subtrack < tb->info.subtrack ? -1 : 1;
+
+    return 0;
+}
+
+/** Tracks sorted by head, track and subtrack (caller frees the array, not the tracks); NULL if there are none. */
+TrackLayoutTrackEntry **track_layout_sorted(const aaruformat_context *ctx, uint32_t *count)
+{
+    *count = HASH_COUNT(ctx->track_layout);
+
+    if(*count == 0) return NULL;
+
+    TrackLayoutTrackEntry **sorted = malloc(*count * sizeof(TrackLayoutTrackEntry *));
+
+    if(sorted == NULL)
+    {
+        *count = 0;
+        return NULL;
+    }
+
+    uint32_t               i     = 0;
+    TrackLayoutTrackEntry *entry = NULL;
+    TrackLayoutTrackEntry *tmp   = NULL;
+
+    HASH_ITER(hh, ctx->track_layout, entry, tmp) sorted[i++] = entry;
+
+    qsort(sorted, *count, sizeof(TrackLayoutTrackEntry *), tl_compare_tracks);
+
+    return sorted;
+}
+
+/**
+ * @brief Lists the tracks that have a layout, sorted by head, track and subtrack.
+ *
+ * A track missing from the list was not decoded; an unformatted track is listed with the Unformatted flag.
+ *
+ * @param context Image context.
+ * @param tracks Buffer for the tracks, or NULL to query how many there are.
+ * @param count In: entries the buffer holds. Out: number of tracks.
+ * @retval AARUF_STATUS_OK The tracks were copied (count 0 means there are none).
+ * @retval AARUF_ERROR_BUFFER_TOO_SMALL The buffer is NULL or too small; count holds the number needed.
+ */
+AARU_EXPORT int32_t AARU_CALL aaruf_get_floppy_tracks(const void *context, FloppyTrackInfo *tracks, size_t *count)
+{
+    if(count == NULL) return AARUF_ERROR_BUFFER_TOO_SMALL;
+
+    aaruformat_context *ctx = NULL;
+    int32_t             res = tl_validate_context((void *)context, false, &ctx);
+
+    if(res != AARUF_STATUS_OK) return res;
+
+    uint32_t                needed = 0;
+    TrackLayoutTrackEntry **sorted = track_layout_sorted(ctx, &needed);
+
+    if(needed == 0)
+    {
+        *count = 0;
+        return sorted == NULL && HASH_COUNT(ctx->track_layout) > 0 ? AARUF_ERROR_NOT_ENOUGH_MEMORY : AARUF_STATUS_OK;
+    }
+
+    if(tracks == NULL || *count < needed)
+    {
+        free(sorted);
+        *count = needed;
+        return AARUF_ERROR_BUFFER_TOO_SMALL;
+    }
+
+    for(uint32_t i = 0; i < needed; i++) tracks[i] = sorted[i]->info;
+
+    free(sorted);
+    *count = needed;
+    return AARUF_STATUS_OK;
+}
+
+/**
+ * @brief Gets the layout of a physical track: the track and its sectors in physical order, with their addresses,
+ * statuses and data lengths.
+ *
+ * @param context Image context.
+ * @param head Physical head.
+ * @param track Physical track.
+ * @param subtrack Quarter or half step, 0 normally.
+ * @param info Receives the track; may be NULL.
+ * @param sectors Buffer for the sectors, or NULL to query how many there are.
+ * @param count In: entries the buffer holds. Out: number of sectors.
+ * @retval AARUF_STATUS_OK The layout was copied.
+ * @retval AARUF_ERROR_BUFFER_TOO_SMALL The buffer is NULL or too small; count holds the number needed (info is set).
+ * @retval AARUF_ERROR_TRACK_NOT_FOUND The track has no layout.
+ */
+AARU_EXPORT int32_t AARU_CALL aaruf_get_floppy_track_layout(const void *context, const uint32_t head,
+                                                            const uint16_t track, const uint8_t subtrack,
+                                                            FloppyTrackInfo *info, FloppySectorInfo *sectors,
+                                                            size_t *count)
+{
+    if(count == NULL) return AARUF_ERROR_BUFFER_TOO_SMALL;
+
+    aaruformat_context *ctx = NULL;
+    int32_t             res = tl_validate_context((void *)context, false, &ctx);
+
+    if(res != AARUF_STATUS_OK) return res;
+
+    const TrackLayoutTrackEntry *entry = track_layout_find(ctx, head, track, subtrack);
+
+    if(entry == NULL) return AARUF_ERROR_TRACK_NOT_FOUND;
+
+    if(info != NULL) *info = entry->info;
+
+    if(entry->info.sectorCount > 0 && (sectors == NULL || *count < entry->info.sectorCount))
+    {
+        *count = entry->info.sectorCount;
+        return AARUF_ERROR_BUFFER_TOO_SMALL;
+    }
+
+    for(uint32_t i = 0; i < entry->info.sectorCount; i++)
+    {
+        res = tl_sector_info(ctx, entry, i, false, &sectors[i]);
+        if(res != AARUF_STATUS_OK) return res;
+    }
+
+    *count = entry->info.sectorCount;
+    return AARUF_STATUS_OK;
+}
+
+/**
+ * @brief Finds the slot of a sector of a track by its ID's sector number.
+ *
+ * @param occurrence 0 for the first sector with that number in physical order, 1 for the second, and so on.
+ * @retval AARUF_STATUS_OK slot is set.
+ * @retval AARUF_ERROR_TRACK_NOT_FOUND The track has no layout.
+ * @retval AARUF_ERROR_SECTOR_NOT_FOUND The track has no such sector (on a Complete track, it does not exist).
+ */
+AARU_EXPORT int32_t AARU_CALL aaruf_find_floppy_sector(const void *context, const uint32_t head, const uint16_t track,
+                                                       const uint8_t subtrack, const uint16_t id_sector,
+                                                       const uint32_t occurrence, uint32_t *slot)
+{
+    if(slot == NULL) return AARUF_ERROR_INCORRECT_DATA_SIZE;
+
+    aaruformat_context *ctx = NULL;
+    int32_t             res = tl_validate_context((void *)context, false, &ctx);
+
+    if(res != AARUF_STATUS_OK) return res;
+
+    const TrackLayoutTrackEntry *entry = track_layout_find(ctx, head, track, subtrack);
+
+    if(entry == NULL) return AARUF_ERROR_TRACK_NOT_FOUND;
+
+    uint32_t seen = 0;
+
+    for(uint32_t i = 0; i < entry->info.sectorCount; i++)
+    {
+        if(entry->sectors[i].flags & kFloppySectorNoIdField || entry->sectors[i].idSector != id_sector) continue;
+
+        if(seen++ == occurrence)
+        {
+            *slot = i;
+            return AARUF_STATUS_OK;
+        }
+    }
+
+    return AARUF_ERROR_SECTOR_NOT_FOUND;
+}
+
+/** Reads one slot: its data and, if info is not NULL, its record. */
+static int32_t tl_read_sector(void *context, const uint32_t head, const uint16_t track, const uint8_t subtrack,
+                              const uint32_t slot, uint8_t *data, uint32_t *length, FloppySectorInfo *info,
+                              const bool long_sector)
+{
+    if(length == NULL) return AARUF_ERROR_INCORRECT_DATA_SIZE;
+
+    aaruformat_context *ctx = NULL;
+    int32_t             res = tl_validate_context(context, false, &ctx);
+
+    if(res != AARUF_STATUS_OK) return res;
+
+    const TrackLayoutTrackEntry *entry = track_layout_find(ctx, head, track, subtrack);
+
+    if(entry == NULL) return AARUF_ERROR_TRACK_NOT_FOUND;
+    if(slot >= entry->info.sectorCount) return AARUF_ERROR_SECTOR_NOT_FOUND;
+
+    FloppySectorInfo sector;
+    res = tl_sector_info(ctx, entry, slot, long_sector, &sector);
+
+    if(res != AARUF_STATUS_OK) return res;
+
+    if(info != NULL) *info = sector;
+
+    // No data field, or not dumped: nothing to read
+    if(sector.length == 0)
+    {
+        *length = 0;
+        return AARUF_STATUS_SECTOR_NOT_DUMPED;
+    }
+
+    if(data == NULL || *length < sector.length)
+    {
+        *length = sector.length;
+        return AARUF_ERROR_BUFFER_TOO_SMALL;
+    }
+
+    uint8_t status = SectorStatusNotDumped;
+    res = tl_read_sector_data(ctx, sector.sectorAddress, sector.twinIndex, long_sector, data, length, &status);
+
+    return res;
+}
+
+/**
+ * @brief Reads one physical sector of a floppy track, by slot.
+ *
+ * @param data Buffer for the data, or NULL to query its length.
+ * @param length In: bytes the buffer holds. Out: bytes of data.
+ * @param info Receives the sector's record, address and status; may be NULL.
+ * @retval AARUF_STATUS_OK The data was read.
+ * @retval AARUF_STATUS_SECTOR_NOT_DUMPED The sector has no data field or was not imaged (length 0, info set).
+ * @retval AARUF_ERROR_BUFFER_TOO_SMALL The buffer is NULL or too small; length holds the size needed.
+ * @retval AARUF_ERROR_TRACK_NOT_FOUND, AARUF_ERROR_SECTOR_NOT_FOUND No such track or slot.
+ */
+AARU_EXPORT int32_t AARU_CALL aaruf_read_floppy_sector(void *context, const uint32_t head, const uint16_t track,
+                                                       const uint8_t subtrack, const uint32_t slot, uint8_t *data,
+                                                       uint32_t *length, FloppySectorInfo *info)
+{
+    return tl_read_sector(context, head, track, subtrack, slot, data, length, info, false);
+}
+
+/**
+ * @brief Reads one physical long sector of a floppy track, by slot. As aaruf_read_floppy_sector(), with the data in
+ * the layout of aaruf_read_sector_long().
+ */
+AARU_EXPORT int32_t AARU_CALL aaruf_read_floppy_sector_long(void *context, const uint32_t head, const uint16_t track,
+                                                            const uint8_t subtrack, const uint32_t slot, uint8_t *data,
+                                                            uint32_t *length, FloppySectorInfo *info)
+{
+    return tl_read_sector(context, head, track, subtrack, slot, data, length, info, true);
+}
+
+/**
+ * @brief Reads a sector tag of one physical sector of a floppy track, by slot, as aaruf_read_sector_twin_tag() does.
+ *
+ * @retval AARUF_ERROR_SECTOR_NOT_FOUND The slot does not exist, or the sector has no data field.
+ */
+AARU_EXPORT int32_t AARU_CALL aaruf_read_floppy_sector_tag(void *context, const uint32_t head, const uint16_t track,
+                                                           const uint8_t subtrack, const uint32_t slot,
+                                                           const int32_t tag, uint8_t *data, uint32_t *length)
+{
+    aaruformat_context *ctx = NULL;
+    int32_t             res = tl_validate_context(context, false, &ctx);
+
+    if(res != AARUF_STATUS_OK) return res;
+
+    const TrackLayoutTrackEntry *entry   = NULL;
+    uint64_t                     address = 0;
+    uint32_t                     twin    = 0;
+
+    res = tl_slot_location(ctx, head, track, subtrack, slot, &entry, &address, &twin);
+
+    if(res != AARUF_STATUS_OK) return res;
+
+    if(address == UINT64_MAX) return AARUF_ERROR_SECTOR_NOT_FOUND;
+
+    return aaruf_read_sector_twin_tag(ctx, address, false, twin, data, length, tag);
+}
+
+/** Reads a whole track: the data of every slot concatenated in physical order, and their records. */
+static int32_t tl_read_track(void *context, const uint32_t head, const uint16_t track, const uint8_t subtrack,
+                             uint8_t *data, size_t *length, FloppySectorInfo *sectors, size_t *count,
+                             const bool long_sectors)
+{
+    if(length == NULL || count == NULL) return AARUF_ERROR_BUFFER_TOO_SMALL;
+
+    aaruformat_context *ctx = NULL;
+    int32_t             res = tl_validate_context(context, false, &ctx);
+
+    if(res != AARUF_STATUS_OK) return res;
+
+    const TrackLayoutTrackEntry *entry = track_layout_find(ctx, head, track, subtrack);
+
+    if(entry == NULL) return AARUF_ERROR_TRACK_NOT_FOUND;
+
+    const uint32_t    sector_count = entry->info.sectorCount;
+    FloppySectorInfo *infos        = calloc(sector_count == 0 ? 1 : sector_count, sizeof(FloppySectorInfo));
+
+    if(infos == NULL) return AARUF_ERROR_NOT_ENOUGH_MEMORY;
+
+    size_t total = 0;
+
+    for(uint32_t i = 0; res == AARUF_STATUS_OK && i < sector_count; i++)
+    {
+        res             = tl_sector_info(ctx, entry, i, long_sectors, &infos[i]);
+        infos[i].offset = (uint32_t)total;
+        total += infos[i].length;
+    }
+
+    if(res != AARUF_STATUS_OK)
+    {
+        free(infos);
+        return res;
+    }
+
+    // Both lengths are given back on a size query
+    if((total > 0 && (data == NULL || *length < total)) || (sector_count > 0 && (sectors == NULL || *count < sector_count)))
+    {
+        *length = total;
+        *count  = sector_count;
+        free(infos);
+        return AARUF_ERROR_BUFFER_TOO_SMALL;
+    }
+
+    for(uint32_t i = 0; res == AARUF_STATUS_OK && i < sector_count; i++)
+    {
+        if(infos[i].length == 0) continue;
+
+        uint32_t sector_length = infos[i].length;
+        uint8_t  status        = SectorStatusNotDumped;
+
+        res = tl_read_sector_data(ctx, infos[i].sectorAddress, infos[i].twinIndex, long_sectors,
+                                  data + infos[i].offset, &sector_length, &status);
+    }
+
+    if(res == AARUF_STATUS_OK)
+    {
+        if(sector_count > 0) memcpy(sectors, infos, sector_count * sizeof(FloppySectorInfo));
+        *length = total;
+        *count  = sector_count;
+    }
+
+    free(infos);
+    return res;
+}
+
+/**
+ * @brief Reads a whole physical floppy track: the data of every sector concatenated in physical order, and their
+ * records, whose offset and length locate each sector's data.
+ *
+ * @param data Buffer for the data, or NULL to query its length.
+ * @param length In: bytes the buffer holds. Out: bytes of data.
+ * @param sectors Buffer for the records, or NULL to query how many there are.
+ * @param count In: entries the buffer holds. Out: number of sectors.
+ * @retval AARUF_STATUS_OK The track was read.
+ * @retval AARUF_ERROR_BUFFER_TOO_SMALL Either buffer is NULL or too small; length and count hold what is needed.
+ * @retval AARUF_ERROR_TRACK_NOT_FOUND The track has no layout.
+ */
+AARU_EXPORT int32_t AARU_CALL aaruf_read_floppy_track(void *context, const uint32_t head, const uint16_t track,
+                                                      const uint8_t subtrack, uint8_t *data, size_t *length,
+                                                      FloppySectorInfo *sectors, size_t *count)
+{
+    return tl_read_track(context, head, track, subtrack, data, length, sectors, count, false);
+}
+
+/**
+ * @brief Reads a whole physical floppy track of long sectors. As aaruf_read_floppy_track(), with each sector's data
+ * in the layout of aaruf_read_sector_long().
+ */
+AARU_EXPORT int32_t AARU_CALL aaruf_read_floppy_track_long(void *context, const uint32_t head, const uint16_t track,
+                                                           const uint8_t subtrack, uint8_t *data, size_t *length,
+                                                           FloppySectorInfo *sectors, size_t *count)
+{
+    return tl_read_track(context, head, track, subtrack, data, length, sectors, count, true);
+}
+
+/**
+ * @brief Gets the address a mapping gives a sector ID of a physical track (subtrack 0).
+ *
+ * @param address Receives the address for the ordinary API (overflow ones are after the user sectors).
+ * @param address_kind Receives the FloppyAddressKind (User or Overflow); may be NULL.
+ * @retval AARUF_STATUS_OK The address was found.
+ * @retval AARUF_ERROR_SECTOR_NOT_FOUND No mapping covers the sector.
+ */
+AARU_EXPORT int32_t AARU_CALL aaruf_floppy_chs_to_address(const void *context, const uint32_t head,
+                                                          const uint16_t track, const uint16_t id_sector,
+                                                          uint64_t *address, uint8_t *address_kind)
+{
+    if(address == NULL) return AARUF_ERROR_INCORRECT_DATA_SIZE;
+
+    aaruformat_context *ctx = NULL;
+    int32_t             res = tl_validate_context((void *)context, false, &ctx);
+
+    if(res != AARUF_STATUS_OK) return res;
+
+    FloppySectorInfo sector;
+    memset(&sector, 0, sizeof(sector));
+    sector.idCylinder = track;
+    sector.idHead     = (uint8_t)head;
+    sector.idSector   = id_sector;
+
+    if(head > UINT8_MAX || !tl_canonical_address(ctx, head, track, 0, &sector, address))
+        return AARUF_ERROR_SECTOR_NOT_FOUND;
+
+    if(address_kind != NULL)
+        *address_kind = *address >= ctx->image_info.Sectors ? kFloppyAddressOverflow : kFloppyAddressUser;
+
+    return AARUF_STATUS_OK;
+}
+
+/**
+ * @brief Finds the physical sector that an address (and twin instance) of the ordinary API holds.
+ *
+ * @retval AARUF_STATUS_OK head, track, subtrack and slot are set.
+ * @retval AARUF_ERROR_SECTOR_NOT_FOUND No track layout record has that address and twin.
+ */
+AARU_EXPORT int32_t AARU_CALL aaruf_floppy_address_to_slot(const void *context, const uint64_t address,
+                                                           const uint8_t negative, const uint32_t twin_index,
+                                                           uint32_t *head, uint16_t *track, uint8_t *subtrack,
+                                                           uint32_t *slot)
+{
+    if(head == NULL || track == NULL || subtrack == NULL || slot == NULL) return AARUF_ERROR_INCORRECT_DATA_SIZE;
+
+    aaruformat_context *ctx = NULL;
+    int32_t             res = tl_validate_context((void *)context, false, &ctx);
+
+    if(res != AARUF_STATUS_OK) return res;
+
+    // Negative sectors are never part of a track layout
+    if(negative || ctx->no_user_data_ddt) return AARUF_ERROR_SECTOR_NOT_FOUND;
+
+    const uint64_t         index = tl_index_of_address(ctx, address);
+    TrackLayoutTrackEntry *entry = NULL;
+    TrackLayoutTrackEntry *tmp   = NULL;
+
+    HASH_ITER(hh, ctx->track_layout, entry, tmp)
+    for(uint32_t i = 0; i < entry->info.sectorCount; i++)
+        if(entry->sectors[i].ddtIndex == index && entry->sectors[i].twinIndex == twin_index)
+        {
+            *head     = entry->info.head;
+            *track    = entry->info.track;
+            *subtrack = entry->info.subtrack;
+            *slot     = i;
+            return AARUF_STATUS_OK;
+        }
+
+    return AARUF_ERROR_SECTOR_NOT_FOUND;
+}
