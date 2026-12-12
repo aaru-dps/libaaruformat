@@ -544,3 +544,67 @@ TEST_F(FluxOnlyImageFixture, unreadable_user_data_ddt_is_not_flux_only)
 
     std::remove(kPath);
 }
+
+/// Flux blocks are protected by erasure coding: a damaged flux data block, or a damaged flux payload, in its header or
+/// in its data, is read back from the parity, in images with and without sectors.
+TEST_F(FluxOnlyImageFixture, damaged_flux_blocks_are_recovered_by_erasure_coding)
+{
+    constexpr const char *kPath = "test_flux_ec.aif";
+
+    for(uint64_t sectors : {16ull, 0ull})
+        for(const char *options : {"compress=false", "compress=true"})
+            for(int target = 0; target < 4; target++)
+            {
+                SCOPED_TRACE(testing::Message() << "sectors=" << sectors << " options=" << options
+                                                << " target=" << target);
+
+                void *context = aaruf_create(kPath, 1, 512, sectors, 0, 0, options,
+                                             reinterpret_cast<const uint8_t *>("gtest"), 5, 0, 0, false);
+                ASSERT_NE(context, nullptr);
+                ASSERT_EQ(aaruf_set_erasure_coding(context, 1 /* RS-Vandermonde */, 4, 2), AARUF_STATUS_OK);
+                if(sectors != 0)
+                {
+                    uint8_t sector[512];
+                    fill_pattern(sector, sizeof(sector), 3u);
+                    for(uint64_t i = 0; i < sectors; i++)
+                        ASSERT_EQ(aaruf_write_sector(context, i, false, sector, SectorStatusDumped, sizeof(sector)),
+                                  AARUF_STATUS_OK);
+                }
+                ASSERT_EQ(write_capture(context, 0), AARUF_STATUS_OK);
+                ASSERT_EQ(write_capture(context, 1), AARUF_STATUS_OK);
+                ASSERT_EQ(aaruf_close(context), AARUF_STATUS_OK);
+
+                uint64_t offset = 0;
+                if(target < 2)
+                {
+                    // The flux data block: its header, or its entries
+                    offset = find_block(kPath, FluxDataBlock);
+                    ASSERT_NE(offset, 0u);
+                    if(target == 1) offset += sizeof(FluxHeader) + 4;
+                }
+                else
+                {
+                    // The first flux payload: its header, or its data
+                    for(const IndexEntry &entry : read_index(kPath))
+                        if(entry.blockType == DataStreamPayloadBlock && entry.dataType == kDataTypeFluxData)
+                        {
+                            offset = entry.offset;
+                            break;
+                        }
+                    ASSERT_NE(offset, 0u);
+                    if(target == 3) offset += sizeof(DataStreamPayloadHeader) + 100;
+                }
+
+                const uint8_t garbage[8] = {0xDE, 0xAD, 0xBE, 0xEF, 0xDE, 0xAD, 0xBE, 0xEF};
+                ASSERT_TRUE(patch_file(kPath, offset, garbage, sizeof(garbage)));
+
+                context = aaruf_open(kPath, false, nullptr);
+                ASSERT_NE(context, nullptr);
+                EXPECT_EQ(count_captures(context), 2u);
+                expect_capture(context, 0);
+                expect_capture(context, 1);
+                EXPECT_EQ(aaruf_close(context), AARUF_STATUS_OK);
+            }
+
+    std::remove(kPath);
+}

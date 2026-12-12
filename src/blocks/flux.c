@@ -26,6 +26,7 @@
 #include "aaruformat/structs/index.h"
 #include "consts.h"
 #include "decls.h"
+#include "erasure_internal.h"
 #include "internal.h"
 #include "log.h"
 #include "utarray.h"
@@ -192,6 +193,70 @@ int32_t flux_map_rebuild_from_entries(aaruformat_context *ctx)
 }
 
 /**
+ * @brief Checks a flux data block as stored (header and entries) and makes its entries the context's.
+ *
+ * A block recovered from the erasure coding parity may be followed by padding, so the length is taken from the
+ * header and @p raw_length only has to cover it.
+ *
+ * @return AARUF_STATUS_OK, or an error when the block is not a flux data block, is short or fails its CRC.
+ * @internal
+ */
+static int32_t parse_flux_data_block(aaruformat_context *ctx, const uint8_t *raw, size_t raw_length)
+{
+    FluxHeader header;
+    if(raw_length < sizeof(FluxHeader)) return AARUF_ERROR_CANNOT_READ_BLOCK;
+    memcpy(&header, raw, sizeof(FluxHeader));
+
+    if(header.identifier != FluxDataBlock)
+    {
+        TRACE("Incorrect identifier for flux data block\n");
+        return AARUF_ERROR_CANNOT_READ_BLOCK;
+    }
+
+    const size_t entries_length = (size_t)header.entries * sizeof(FluxEntry);
+    if(sizeof(FluxHeader) + entries_length > raw_length) return AARUF_ERROR_CANNOT_READ_BLOCK;
+
+    const uint64_t crc64 =
+        entries_length != 0 ? aaruf_crc64_data(raw + sizeof(FluxHeader), (uint32_t)entries_length) : 0;
+    if(crc64 != header.crc64)
+    {
+        TRACE("Incorrect CRC found: 0x%" PRIx64 " found, expected 0x%" PRIx64 "\n", crc64, header.crc64);
+        return AARUF_ERROR_INVALID_BLOCK_CRC;
+    }
+
+    FluxEntry *entries = NULL;
+    if(entries_length != 0)
+    {
+        entries = malloc(entries_length);
+        if(entries == NULL)
+        {
+            FATAL("Could not allocate memory for flux data block\n");
+            return AARUF_ERROR_NOT_ENOUGH_MEMORY;
+        }
+        memcpy(entries, raw + sizeof(FluxHeader), entries_length);
+    }
+
+    free(ctx->flux_entries);
+    ctx->flux_entries     = entries;
+    ctx->flux_data_header = header;
+
+    if(flux_map_rebuild_from_entries(ctx) != AARUF_STATUS_OK)
+    {
+        free(ctx->flux_entries);
+        ctx->flux_entries = NULL;
+        memset(&ctx->flux_data_header, 0, sizeof(FluxHeader));
+        return AARUF_ERROR_NOT_ENOUGH_MEMORY;
+    }
+
+    ctx->image_info.ImageSize += entries_length;
+
+    // Every entry read from the image has its payload there
+    ctx->flux_entries_on_disk = ctx->flux_data_header.entries;
+
+    return AARUF_STATUS_OK;
+}
+
+/**
  * @brief Parse and integrate a Flux Data block from the image stream into the context.
  *
  * This function seeks to the byte offset specified by the supplied @p entry, reads a
@@ -307,9 +372,8 @@ int32_t flux_map_rebuild_from_entries(aaruformat_context *ctx)
  */
 void process_flux_data_block(aaruformat_context *ctx, const IndexEntry *entry)
 {
-    int      pos        = 0;
-    size_t   read_bytes = 0;
-    uint64_t crc64      = 0;
+    int    pos        = 0;
+    size_t read_bytes = 0;
 
     // Check if the context and image stream are valid
     if(ctx == NULL || ctx->imageStream == NULL)
@@ -335,75 +399,52 @@ void process_flux_data_block(aaruformat_context *ctx, const IndexEntry *entry)
     memset(&ctx->flux_data_header, 0, sizeof(FluxHeader));
     ctx->flux_entries_on_disk = 0;
 
-    // Seek to block
+    uint8_t *raw        = NULL;
+    size_t   raw_length = 0;
+    int32_t  res        = AARUF_ERROR_CANNOT_READ_BLOCK;
+
+    // The header, then the entries it counts
+    FluxHeader header;
     pos = aaruf_fseek(ctx->imageStream, (aaru_off_t)entry->offset, SEEK_SET);
-    if(pos < 0 || aaruf_ftell(ctx->imageStream) != (aaru_off_t)entry->offset)
+    if(pos >= 0 && aaruf_ftell(ctx->imageStream) == (aaru_off_t)entry->offset &&
+       fread(&header, 1, sizeof(FluxHeader), ctx->imageStream) == sizeof(FluxHeader))
     {
-        FATAL("Could not seek to %" PRIu64 " as indicated by index entry...\n", entry->offset);
-        return;
+        raw_length = sizeof(FluxHeader) + (size_t)header.entries * sizeof(FluxEntry);
+        raw        = malloc(raw_length);
+        if(raw != NULL)
+        {
+            memcpy(raw, &header, sizeof(FluxHeader));
+            read_bytes = fread(raw + sizeof(FluxHeader), 1, raw_length - sizeof(FluxHeader), ctx->imageStream);
+            res        = read_bytes == raw_length - sizeof(FluxHeader) ? parse_flux_data_block(ctx, raw, raw_length)
+                                                                         : AARUF_ERROR_CANNOT_READ_BLOCK;
+        }
+        else
+            res = AARUF_ERROR_NOT_ENOUGH_MEMORY;
     }
 
-    // Even if those two checks shall have been done before
-    read_bytes = fread(&ctx->flux_data_header, 1, sizeof(FluxHeader), ctx->imageStream);
+    free(raw);
 
-    if(read_bytes != sizeof(FluxHeader))
+    // A damaged block is read back from the erasure coding parity
+    if(res != AARUF_STATUS_OK && res != AARUF_ERROR_NOT_ENOUGH_MEMORY && ctx->ec_recovery_available)
     {
-        memset(&ctx->flux_data_header, 0, sizeof(FluxHeader));
-        TRACE("Could not read flux data header, continuing...\n");
-        return;
+        uint8_t *recovered      = NULL;
+        uint32_t recovered_size = 0;
+
+        if(ec_recover_meta_block(ctx, entry->offset, &recovered, &recovered_size) == AARUF_STATUS_OK &&
+           recovered != NULL)
+        {
+            TRACE("EC recovery succeeded for the flux data block at offset %" PRIu64, entry->offset);
+            res = parse_flux_data_block(ctx, recovered, recovered_size);
+        }
+
+        free(recovered);
     }
 
-    if(ctx->flux_data_header.identifier != FluxDataBlock)
+    if(res != AARUF_STATUS_OK)
     {
-        memset(&ctx->flux_data_header, 0, sizeof(FluxHeader));
-        TRACE("Incorrect identifier for flux data block at position %" PRIu64 "\n", entry->offset);
+        FATAL("Could not read the flux data block at %" PRIu64 " (%d), continuing...", entry->offset, res);
         return;
     }
-
-    ctx->image_info.ImageSize += sizeof(FluxEntry) * ctx->flux_data_header.entries;
-
-    ctx->flux_entries = (FluxEntry *)malloc(sizeof(FluxEntry) * ctx->flux_data_header.entries);
-
-    if(ctx->flux_entries == NULL)
-    {
-        memset(&ctx->flux_data_header, 0, sizeof(FluxHeader));
-        FATAL("Could not allocate memory for flux data block, continuing...\n");
-        return;
-    }
-
-    read_bytes = fread(ctx->flux_entries, sizeof(FluxEntry), ctx->flux_data_header.entries, ctx->imageStream);
-
-    if(read_bytes != ctx->flux_data_header.entries)
-    {
-        memset(&ctx->flux_data_header, 0, sizeof(FluxHeader));
-        free(ctx->flux_entries);
-        ctx->flux_entries = NULL;
-        FATAL("Could not read flux data block, continuing...\n");
-        return;
-    }
-
-    crc64 = aaruf_crc64_data((const uint8_t *)ctx->flux_entries, ctx->flux_data_header.entries * sizeof(FluxEntry));
-
-    if(crc64 != ctx->flux_data_header.crc64)
-    {
-        TRACE("Incorrect CRC found: 0x%" PRIx64 " found, expected 0x%" PRIx64 ", continuing...\n", crc64,
-              ctx->flux_data_header.crc64);
-        free(ctx->flux_entries);
-        ctx->flux_entries = NULL;
-        memset(&ctx->flux_data_header, 0, sizeof(FluxHeader));
-        return;
-    }
-
-    if(flux_map_rebuild_from_entries(ctx) != AARUF_STATUS_OK)
-    {
-        free(ctx->flux_entries);
-        ctx->flux_entries = NULL;
-        memset(&ctx->flux_data_header, 0, sizeof(FluxHeader));
-        return;
-    }
-
-    // Every entry read from the image has its payload there
-    ctx->flux_entries_on_disk = ctx->flux_data_header.entries;
 
     TRACE("Found %d flux entries at position %" PRIu64 ".\n", ctx->flux_data_header.entries, entry->offset);
 }
@@ -1229,6 +1270,132 @@ static int32_t extract_flux_data_buffers(const FluxEntry *flux_entry, const uint
 }
 
 /**
+ * @brief Reads a flux payload block from the image, decompresses it and checks its CRCs.
+ *
+ * @param ctx        Image context.
+ * @param offset     File offset of the payload block.
+ * @param cmp_buffer Receives the stored data; the caller frees it.
+ * @param payload    Receives the decompressed data, which is cmp_buffer when it was not compressed; the caller frees it
+ *                   when it is not.
+ * @param raw_length Receives the length of the decompressed data.
+ * @internal
+ */
+static int32_t read_flux_payload(const aaruformat_context *ctx, uint64_t offset, uint8_t **cmp_buffer,
+                                 uint8_t **payload, size_t *raw_length)
+{
+    DataStreamPayloadHeader header;
+    int32_t                 res = read_flux_payload_header(ctx, offset, &header);
+    if(res != AARUF_STATUS_OK) return res;
+
+    const size_t cmp_length = header.cmpLength;
+    *raw_length             = header.length;
+
+    switch((CompressionType)header.compression)
+    {
+        case kCompressionNone:
+            res = read_uncompressed_payload(ctx, cmp_length, *raw_length, cmp_buffer, payload);
+            break;
+        case kCompressionLzma:
+            res = read_lzma_compressed_payload(ctx, cmp_length, *raw_length, cmp_buffer, payload);
+            break;
+        case kCompressionZstd:
+            res = read_zstd_compressed_payload(ctx, cmp_length, *raw_length, cmp_buffer, payload);
+            break;
+        default:
+            FATAL("Unsupported flux payload compression type %u", header.compression);
+            return AARUF_ERROR_UNSUPPORTED_COMPRESSION;
+    }
+
+    if(res != AARUF_STATUS_OK) return res;
+
+    res = validate_flux_payload_crcs(*cmp_buffer, cmp_length, *payload, *raw_length, header.cmpCrc64, header.crc64);
+    if(res != AARUF_STATUS_OK)
+    {
+        if(*payload != NULL && *payload != *cmp_buffer) free(*payload);
+        free(*cmp_buffer);
+        *payload    = NULL;
+        *cmp_buffer = NULL;
+    }
+
+    return res;
+}
+
+/**
+ * @brief Checks a flux payload block held in memory, as erasure coding recovers it, and decompresses it.
+ *
+ * The block may be followed by padding, so lengths are taken from its header.
+ *
+ * @param raw        The block: its header, then the stored data.
+ * @param length     Bytes in @p raw.
+ * @param payload    Receives the decompressed data; the caller frees it.
+ * @param raw_length Receives the length of the decompressed data.
+ * @internal
+ */
+static int32_t parse_flux_payload(const uint8_t *raw, size_t length, uint8_t **payload, size_t *raw_length)
+{
+    DataStreamPayloadHeader header;
+    if(length < sizeof(header)) return AARUF_ERROR_CANNOT_READ_BLOCK;
+    memcpy(&header, raw, sizeof(header));
+
+    if(header.identifier != DataStreamPayloadBlock || header.dataType != kDataTypeFluxData ||
+       sizeof(header) + (uint64_t)header.cmpLength > length)
+        return AARUF_ERROR_CANNOT_READ_BLOCK;
+
+    const uint8_t *cmp  = raw + sizeof(header);
+    uint8_t       *data = NULL;
+
+    if(header.length != 0)
+    {
+        data = malloc(header.length);
+        if(data == NULL) return AARUF_ERROR_NOT_ENOUGH_MEMORY;
+    }
+
+    int32_t res = AARUF_STATUS_OK;
+    switch((CompressionType)header.compression)
+    {
+        case kCompressionNone:
+            if(header.cmpLength != header.length)
+                res = AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK;
+            else if(header.length != 0)
+                memcpy(data, cmp, header.length);
+            break;
+        case kCompressionLzma:
+        {
+            size_t dst_len = header.length;
+            size_t src_len = header.cmpLength > LZMA_PROPERTIES_LENGTH ? header.cmpLength - LZMA_PROPERTIES_LENGTH : 0;
+            if(src_len == 0 ||
+               (header.length != 0 && (aaruf_lzma_decode_buffer(data, &dst_len, cmp + LZMA_PROPERTIES_LENGTH, &src_len,
+                                                                cmp, LZMA_PROPERTIES_LENGTH) != 0 ||
+                                       dst_len != header.length)))
+                res = AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK;
+            break;
+        }
+        case kCompressionZstd:
+            if(header.cmpLength == 0 ||
+               (header.length != 0 &&
+                aaruf_zstd_decode_buffer(data, header.length, cmp, header.cmpLength) != header.length))
+                res = AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK;
+            break;
+        default:
+            res = AARUF_ERROR_UNSUPPORTED_COMPRESSION;
+            break;
+    }
+
+    if(res == AARUF_STATUS_OK)
+        res = validate_flux_payload_crcs(cmp, header.cmpLength, data, header.length, header.cmpCrc64, header.crc64);
+
+    if(res != AARUF_STATUS_OK)
+    {
+        free(data);
+        return res;
+    }
+
+    *payload    = data;
+    *raw_length = header.length;
+    return AARUF_STATUS_OK;
+}
+
+/**
  * @brief Read a specific flux capture's data and index buffers from the image.
  *
  * This function retrieves the actual flux data and index buffers for a specific
@@ -1365,66 +1532,43 @@ AARU_EXPORT int32_t AARU_CALL aaruf_read_flux_capture(void *context, uint32_t he
     // payloadOffset is stored divided by (1 << blockAlignmentShift), consistent with DDT
     uint64_t absolute_payload_offset = flux_entry->payloadOffset << block_alignment_shift;
 
-    DataStreamPayloadHeader payload_header;
-    int32_t                 res = read_flux_payload_header(ctx, absolute_payload_offset, &payload_header);
-    if(res != AARUF_STATUS_OK)
-    {
-        TRACE("Exiting aaruf_read_flux_capture() = %d\n", res);
-        return res;
-    }
+    uint8_t *cmp_buffer = NULL;
+    uint8_t *payload    = NULL;
+    size_t   raw_length = 0;
+    int32_t  res        = read_flux_payload(ctx, absolute_payload_offset, &cmp_buffer, &payload, &raw_length);
 
-    const CompressionType compression = (CompressionType)payload_header.compression;
-    uint8_t              *cmp_buffer  = NULL;
-    uint8_t              *payload     = NULL;
-    size_t                cmp_length  = payload_header.cmpLength;
-    size_t                raw_length  = payload_header.length;
+    // A damaged payload is read back from the erasure coding parity
+    if(res != AARUF_STATUS_OK && res != AARUF_ERROR_NOT_ENOUGH_MEMORY && ctx->ec_recovery_available)
+    {
+        uint8_t *recovered      = NULL;
+        uint32_t recovered_size = 0;
 
-    if(compression == kCompressionNone)
-    {
-        res = read_uncompressed_payload(ctx, cmp_length, raw_length, &cmp_buffer, &payload);
-    }
-    else if(compression == kCompressionLzma)
-    {
-        res = read_lzma_compressed_payload(ctx, cmp_length, raw_length, &cmp_buffer, &payload);
-    }
-    else if(compression == kCompressionZstd)
-    {
-        res = read_zstd_compressed_payload(ctx, cmp_length, raw_length, &cmp_buffer, &payload);
-    }
-    else
-    {
-        FATAL("Unsupported flux payload compression type %u", payload_header.compression);
-        TRACE("Exiting aaruf_read_flux_capture() = AARUF_ERROR_UNSUPPORTED_COMPRESSION\n");
-        return AARUF_ERROR_UNSUPPORTED_COMPRESSION;
+        if(ec_recover_meta_block(ctx, absolute_payload_offset, &recovered, &recovered_size) == AARUF_STATUS_OK &&
+           recovered != NULL)
+        {
+            TRACE("EC recovery succeeded for the flux payload at offset %" PRIu64, absolute_payload_offset);
+            res = parse_flux_payload(recovered, recovered_size, &payload, &raw_length);
+        }
+
+        free(recovered);
     }
 
     if(res != AARUF_STATUS_OK)
     {
-        TRACE("Exiting aaruf_read_flux_capture() = %d\n", res);
-        return res;
-    }
-
-    res = validate_flux_payload_crcs(cmp_buffer, cmp_length, payload, raw_length, payload_header.cmpCrc64,
-                                     payload_header.crc64);
-    if(res != AARUF_STATUS_OK)
-    {
-        if(payload != NULL && payload != cmp_buffer) free(payload);
-        if(cmp_buffer != NULL) free(cmp_buffer);
         TRACE("Exiting aaruf_read_flux_capture() = %d\n", res);
         return res;
     }
 
     res = extract_flux_data_buffers(flux_entry, payload, raw_length, data_data, data_length, index_data, index_length);
-    if(res != AARUF_STATUS_OK)
-    {
-        if(payload != NULL && payload != cmp_buffer) free(payload);
-        if(cmp_buffer != NULL) free(cmp_buffer);
-        TRACE("Exiting aaruf_read_flux_capture() = %d\n", res);
-        return res;
-    }
 
     if(payload != NULL && payload != cmp_buffer) free(payload);
     if(cmp_buffer != NULL) free(cmp_buffer);
+
+    if(res != AARUF_STATUS_OK)
+    {
+        TRACE("Exiting aaruf_read_flux_capture() = %d\n", res);
+        return res;
+    }
 
     TRACE("Exiting aaruf_read_flux_capture() = AARUF_STATUS_OK\n");
     return AARUF_STATUS_OK;
