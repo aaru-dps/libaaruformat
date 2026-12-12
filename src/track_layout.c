@@ -1352,7 +1352,8 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_floppy_sector_tag(void *context, const
 
 /**
  * @brief Sets the encoding, flags, data rate and rpm of a floppy track, creating it with no sectors if it has no
- * layout (an unformatted track, for example). The Mapped flag stays the library's.
+ * layout (an unformatted track, for example). The Mapped flag stays the library's. As writing a track does, it gives
+ * an image created with no sectors its DDT.
  */
 AARU_EXPORT int32_t AARU_CALL aaruf_set_floppy_track_info(void *context, const FloppyTrackInfo *info)
 {
@@ -1362,6 +1363,15 @@ AARU_EXPORT int32_t AARU_CALL aaruf_set_floppy_track_info(void *context, const F
     if(res != AARUF_STATUS_OK) return res;
 
     if(info == NULL) return AARUF_ERROR_INCORRECT_DATA_SIZE;
+
+    // An image created with no sectors gets its DDT with its first track, as when a track is written: an image of
+    // flux captures only has no track layout
+    if(ctx->no_user_data_ddt)
+    {
+        res = ddt_resize_v2(ctx, 0, 0);
+
+        if(res != AARUF_STATUS_OK) return res;
+    }
 
     TrackLayoutTrackEntry *entry = track_layout_get(ctx, info->head, info->track, info->subtrack);
 

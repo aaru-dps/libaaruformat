@@ -713,6 +713,64 @@ TEST_F(TrackLayoutFixture, FluxFirstThenMappings)
     remove(kFilename);
 }
 
+/// An image created with no sectors keeps the information of a track set before any sector, and stays without a
+/// track layout when only a skew table was set.
+TEST_F(TrackLayoutFixture, TrackInfoOnImageCreatedWithNoSectors)
+{
+    const char *kFilename = "test_track_layout_info_first.aif";
+    void       *ctx       = Create(kFilename, DOS_525_DS_DD_9, 0);
+    ASSERT_NE(ctx, nullptr);
+
+    const auto flux  = Pattern(4096, 0x11);
+    const auto index = Pattern(16, 0x22);
+    ASSERT_EQ(aaruf_write_flux_capture(ctx, 0, 0, 0, 0, 41619, 41619, flux.data(), static_cast<uint32_t>(flux.size()),
+                                       index.data(), static_cast<uint32_t>(index.size())),
+              AARUF_STATUS_OK);
+
+    const FloppyTrackInfo blank = Track(0, 5, kFloppyEncodingMfm, kFloppyTrackUnformatted);
+    ASSERT_EQ(aaruf_set_floppy_track_info(ctx, &blank), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+
+    FloppyTrackInfo tracks[2];
+    size_t          count = 2;
+    ASSERT_EQ(aaruf_get_floppy_tracks(ctx, tracks, &count), AARUF_STATUS_OK);
+    ASSERT_EQ(count, 1u);
+    EXPECT_EQ(tracks[0].track, 5);
+    EXPECT_TRUE(tracks[0].flags & kFloppyTrackUnformatted);
+
+    size_t captures = 0;
+    EXPECT_EQ(aaruf_get_flux_captures(ctx, nullptr, &captures), AARUF_ERROR_BUFFER_TOO_SMALL);
+    EXPECT_GT(captures, 0u);
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+
+    // Flux captures and a skew table only: no track layout, the image stays one of flux captures
+    ctx = Create(kFilename, DOS_525_DS_DD_9, 0);
+    ASSERT_NE(ctx, nullptr);
+    ASSERT_EQ(aaruf_write_flux_capture(ctx, 0, 0, 0, 0, 41619, 41619, flux.data(), static_cast<uint32_t>(flux.size()),
+                                       index.data(), static_cast<uint32_t>(index.size())),
+              AARUF_STATUS_OK);
+    const uint16_t skew[2] = {1, 0};
+    ASSERT_EQ(aaruf_set_floppy_skew_table(ctx, 1, skew, 2), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+    count = 2;
+    EXPECT_EQ(aaruf_get_floppy_tracks(ctx, tracks, &count), AARUF_STATUS_OK);
+    EXPECT_EQ(count, 0u);
+
+    uint8_t  sector[512];
+    uint32_t length = 512;
+    uint8_t  status = 0;
+    EXPECT_EQ(aaruf_read_sector(ctx, 0, false, sector, &length, &status), AARUF_ERROR_USER_DATA_NOT_PRESENT);
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}
+
 /// Loose overflow addresses grow the DDT, across a checkpoint and a resume, without moving earlier sectors.
 TEST_F(TrackLayoutFixture, OverflowGrowsAcrossCheckpointAndResume)
 {
