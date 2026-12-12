@@ -863,6 +863,27 @@ static int32_t tl_write_sector_data(aaruformat_context *ctx, const uint64_t addr
     return res;
 }
 
+/**
+ * Writes a repeated sector that was not imaged as a not dumped twin, so the twins after it keep their place: there
+ * are no holes among the twins of an address. Twin #0 needs nothing, its entry is not dumped until written.
+ */
+static int32_t tl_write_missing_twin(aaruformat_context *ctx, const uint64_t address, const uint32_t twin)
+{
+    if(twin == 0) return AARUF_STATUS_OK;
+
+    const uint32_t size  = track_layout_nominal_size(ctx, address, false);
+    uint8_t       *empty = calloc(size == 0 ? 1 : size, 1);
+
+    if(empty == NULL) return AARUF_ERROR_NOT_ENOUGH_MEMORY;
+
+    ctx->track_layout_writing = true;
+    const int32_t res         = aaruf_write_sector_twin(ctx, address, false, twin, empty, SectorStatusNotDumped, size);
+    ctx->track_layout_writing = false;
+
+    free(empty);
+    return res;
+}
+
 /** Checks the records of a track given to a write. */
 static bool tl_valid_sectors(const FloppySectorInfo *sectors, const size_t count, const size_t length)
 {
@@ -997,7 +1018,13 @@ static int32_t tl_write_track(aaruformat_context *ctx, const FloppyTrackInfo *in
     {
         const FloppySectorInfo *sector = &sectors[i];
 
-        if(addresses[i] == UINT64_MAX || sector->length == 0) continue;
+        if(addresses[i] == UINT64_MAX) continue;
+
+        if(sector->length == 0)
+        {
+            res = tl_write_missing_twin(ctx, addresses[i], twins[i]);
+            continue;
+        }
 
         res = tl_write_sector_data(ctx, addresses[i], twins[i], long_sectors, data + sector->offset, sector->status,
                                    sector->length);
@@ -1029,8 +1056,9 @@ static int32_t tl_write_track(aaruformat_context *ctx, const FloppyTrackInfo *in
         entry->info.rpm          = info->rpm;
         entry->info.sectorCount  = (uint16_t)count;
 
-        // Mapped is the library's to say: every sector at its canonical address, no twin, nothing loose
-        entry->info.flags = (uint16_t)(info->flags & ~kFloppyTrackMapped);
+        // Mapped and Unformatted are the library's to say: every sector at its canonical address, no twin, nothing
+        // loose; and no sectors at all
+        entry->info.flags = (uint16_t)(info->flags & ~(kFloppyTrackMapped | kFloppyTrackUnformatted));
         if(mapped && count > 0) entry->info.flags |= kFloppyTrackMapped;
         if(count == 0) entry->info.flags |= kFloppyTrackUnformatted;
     }
@@ -1212,7 +1240,10 @@ static int32_t tl_write_sector(aaruformat_context *ctx, const uint32_t head, con
             ctx->floppy_next_loose = next + 1;
         }
 
-        if(length > 0) res = tl_write_sector_data(ctx, address, twin, long_sector, data, sector.status, length);
+        if(length > 0)
+            res = tl_write_sector_data(ctx, address, twin, long_sector, data, sector.status, length);
+        else
+            res = tl_write_missing_twin(ctx, address, twin);
 
         if(res != AARUF_STATUS_OK) return res;
     }

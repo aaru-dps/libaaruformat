@@ -503,6 +503,78 @@ TEST_F(TrackLayoutFixture, RepeatAfterSkippedSector)
     remove(kFilename);
 }
 
+/// Repeats that were not imaged take their place among the twins of their address, not dumped, so the repeats
+/// after them are written: there are no holes among twins.
+TEST_F(TrackLayoutFixture, RepeatsAfterNotImagedRepeats)
+{
+    const char *kFilename = "test_track_layout_twin_holes.aif";
+    void       *ctx       = Create(kFilename, DOS_525_DS_DD_9, 720);
+    ASSERT_NE(ctx, nullptr);
+    ASSERT_EQ(aaruf_set_floppy_mappings(ctx, kDos360, 2), AARUF_STATUS_OK);
+
+    const auto first = Pattern(512, 0x31);
+    const auto last  = Pattern(512, 0x33);
+
+    // Track 0: sector 3 imaged, not imaged, imaged
+    std::vector<uint8_t> data(first);
+    data.insert(data.end(), last.begin(), last.end());
+    const FloppySectorInfo imaged[3] = {Sector(0, 0, 3, 2, 0, SectorStatusDumped, 0, 512),
+                                        Sector(0, 0, 3, 2, 0, SectorStatusNotDumped, 0, 0),
+                                        Sector(0, 0, 3, 2, 0, SectorStatusDumped, 512, 512)};
+    // A track with sectors is not unformatted, whatever its information says
+    const FloppyTrackInfo  track0    = Track(0, 0, kFloppyEncodingMfm, kFloppyTrackComplete | kFloppyTrackUnformatted);
+    ASSERT_EQ(aaruf_write_floppy_track(ctx, &track0, imaged, 3, data.data(), data.size()), AARUF_STATUS_OK);
+
+    // Track 1: sector 3 not imaged twice, then imaged, appended one by one
+    const FloppySectorInfo missing = Sector(1, 0, 3, 2, 0, SectorStatusNotDumped, 0, 0);
+    const FloppySectorInfo present = Sector(1, 0, 3, 2, 0, SectorStatusDumped, 0, 512);
+    ASSERT_EQ(aaruf_write_floppy_sector(ctx, 0, 1, 0, 0, &missing, nullptr, 0), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_write_floppy_sector(ctx, 0, 1, 0, 1, &missing, nullptr, 0), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_write_floppy_sector(ctx, 0, 1, 0, 2, &present, last.data(), 512), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+    EXPECT_EQ(aaruf_verify_image(ctx), AARUF_STATUS_OK);
+
+    for(uint16_t track = 0; track < 2; track++)
+    {
+        const uint64_t address = track * 2 * 9 + 2;
+        FloppyTrackInfo info;
+        const auto      layout = Layout(ctx, 0, track, &info);
+        ASSERT_EQ(layout.size(), 3u) << track;
+        EXPECT_FALSE(info.flags & kFloppyTrackUnformatted) << track;
+
+        for(uint32_t twin = 0; twin < 3; twin++)
+        {
+            EXPECT_EQ(layout[twin].sectorAddress, address) << track << " " << twin;
+            EXPECT_EQ(layout[twin].twinIndex, twin) << track << " " << twin;
+        }
+
+        EXPECT_EQ(layout[1].status, SectorStatusNotDumped) << track;
+        EXPECT_EQ(layout[2].status, SectorStatusDumped) << track;
+
+        std::vector<uint8_t> sector(512);
+        uint32_t             length = 512;
+        uint8_t              status = 0;
+        ASSERT_EQ(aaruf_read_sector_twin(ctx, address, false, 2, sector.data(), &length, &status), AARUF_STATUS_OK)
+            << track;
+        EXPECT_EQ(sector, last) << track;
+
+        length = 512;
+        EXPECT_EQ(aaruf_read_sector_twin(ctx, address, false, 1, sector.data(), &length, &status),
+                  AARUF_STATUS_SECTOR_NOT_DUMPED)
+            << track;
+    }
+
+    uint8_t status = 0;
+    int32_t res    = 0;
+    EXPECT_EQ(ReadSector(ctx, 2, &status, &res), first);
+
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}
+
 /// Apple 400K, written by address or by track, reads the same; by address the records are generated.
 TEST_F(TrackLayoutFixture, Mac400KBothWays)
 {
