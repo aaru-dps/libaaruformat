@@ -610,3 +610,66 @@ TEST(Bitstream, damaged_blocks_are_recovered_by_erasure_coding)
 
     std::remove(kPath);
 }
+
+/// Flux captures and bitstreams with no sectors: an image without sectors may hold both, also when resumed, and
+/// either one alone keeps it valid.
+TEST(Bitstream, image_of_flux_and_bitstreams_without_sectors)
+{
+    constexpr const char *kPath = "test_bitstreams_flux_no_sectors.aif";
+
+    uint8_t flux[512], flux_index[16];
+    memset(flux, 0x30, sizeof(flux));
+    memset(flux_index, 0, sizeof(flux_index));
+
+    const Track t     = make_track(0, 0, 100000, 7, true);
+    const Track added = make_track(1, 0, 100000, 8, false);
+
+    void *context = create_image(kPath, 0);
+    ASSERT_NE(context, nullptr);
+    ASSERT_EQ(aaruf_write_flux_capture(context, 0, 0, 0, 0, 41619, 41619, flux, sizeof(flux), flux_index,
+                                       sizeof(flux_index)),
+              AARUF_STATUS_OK);
+    ASSERT_EQ(write_track(context, t), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_close(context), AARUF_STATUS_OK);
+
+    // Resumed: a bitstream and a capture more
+    context = aaruf_open(kPath, true, "compress=false");
+    ASSERT_NE(context, nullptr);
+    ASSERT_EQ(write_track(context, added), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_write_flux_capture(context, 1, 0, 0, 0, 41619, 41619, flux, sizeof(flux), flux_index,
+                                       sizeof(flux_index)),
+              AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_close(context), AARUF_STATUS_OK);
+
+    context = aaruf_open(kPath, false, nullptr);
+    ASSERT_NE(context, nullptr);
+    EXPECT_EQ(aaruf_verify_image(context), AARUF_STATUS_OK);
+    expect_track(context, t);
+    expect_track(context, added);
+
+    size_t flux_length = 0;
+    EXPECT_EQ(aaruf_get_flux_captures(context, nullptr, &flux_length), AARUF_ERROR_BUFFER_TOO_SMALL);
+    EXPECT_EQ(flux_length, 2 * sizeof(FluxCaptureMeta));
+
+    uint8_t  sector[512];
+    uint32_t length = sizeof(sector);
+    uint8_t  status = 0;
+    EXPECT_EQ(aaruf_read_sector(context, 0, false, sector, &length, &status), AARUF_ERROR_USER_DATA_NOT_PRESENT);
+    EXPECT_EQ(aaruf_close(context), AARUF_STATUS_OK);
+
+    // Clearing the bitstreams leaves an image of flux captures only, still valid
+    context = aaruf_open(kPath, true, "compress=false");
+    ASSERT_NE(context, nullptr);
+    ASSERT_EQ(aaruf_clear_bitstreams(context), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_close(context), AARUF_STATUS_OK);
+
+    context = aaruf_open(kPath, false, nullptr);
+    ASSERT_NE(context, nullptr);
+    EXPECT_EQ(count_bitstreams(context), 0u);
+    flux_length = 0;
+    EXPECT_EQ(aaruf_get_flux_captures(context, nullptr, &flux_length), AARUF_ERROR_BUFFER_TOO_SMALL);
+    EXPECT_EQ(flux_length, 2 * sizeof(FluxCaptureMeta));
+    EXPECT_EQ(aaruf_close(context), AARUF_STATUS_OK);
+
+    std::remove(kPath);
+}
