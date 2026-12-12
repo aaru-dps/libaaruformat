@@ -412,6 +412,13 @@ typedef struct aaruformat_context
     uint16_t             flux_entries_on_disk;  ///< Leading items of flux_entries whose payload is already in the image.
     FluxCaptureMapEntry *flux_map;          ///< Hash map for flux capture lookup by head/track/subtrack/capture index.
 
+    /* Bitstream data structures */
+    BitstreamHeader bitstream_header;       ///< Bitstream data block header, as read from the image (if present).
+    BitstreamEntry *bitstream_entries;      ///< Entries read from the image (bitstream_header.entries elements).
+    char           *bitstream_provenance;   ///< Provenance strings read from the image (provenanceLength bytes).
+    bool            bitstreams_loaded;      ///< True once the bitstream block has been looked for and read.
+    UT_array       *bitstream_records;      ///< Bitstreams written in this session (write path).
+
     /* Dirty flags (controls write behavior in close.c) */
     bool dirty_secondary_ddt;                  ///< True if secondary DDT tables should be written during close
     bool dirty_primary_ddt;                    ///< True if primary DDT table should be written during close
@@ -439,6 +446,7 @@ typedef struct aaruformat_context
     bool dirty_json_block;                     ///< True if JSON metadata block should be written during close
     bool dirty_dpm_block;                      ///< True if DPM block should be written or removed during close
     bool dirty_flux_block;                     ///< True if flux block should be written during close
+    bool dirty_bitstream_block;                ///< True if bitstream block should be written during close
     bool dirty_index_block;                    ///< True if index block should be written during close
 
     // PS3 encryption support (lazy-initialized on first use)

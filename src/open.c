@@ -558,6 +558,7 @@ AARU_EXPORT void *AARU_CALL aaruf_open(const char *filepath, const bool resume_m
     bool       found_user_data_ddt   = false;
     bool       user_data_ddt_indexed = false;
     bool       has_flux_block        = false;
+    bool       has_bitstream_block   = false;
     bool       has_twin_table     = false;
     IndexEntry twin_table_entry;
     memset(&twin_table_entry, 0, sizeof(IndexEntry));
@@ -701,6 +702,10 @@ AARU_EXPORT void *AARU_CALL aaruf_open(const char *filepath, const bool resume_m
                 has_track_layout   = true;
 
                 break;
+            case BitstreamDataBlock:
+                // Read on demand, as flux data is
+                has_bitstream_block = true;
+                break;
             case FluxDataBlock:
                 // Store the FluxDataBlock offset for lazy loading
                 // Don't read flux entries during open - load them on-demand when actually needed
@@ -730,9 +735,9 @@ AARU_EXPORT void *AARU_CALL aaruf_open(const char *filepath, const bool resume_m
             return NULL;
         }
 
-        if(!has_flux_block)
+        if(!has_flux_block && !has_bitstream_block)
         {
-            FATAL("Could not find user data deduplication table or flux data, aborting...");
+            FATAL("Could not find user data deduplication table, flux data or bitstreams, aborting...");
             cleanup_open_failure(ctx);
             aaruf_set_open_error(AARUF_ERROR_CANNOT_READ_INDEX);
 
@@ -740,8 +745,8 @@ AARU_EXPORT void *AARU_CALL aaruf_open(const char *filepath, const bool resume_m
             return NULL;
         }
 
-        // The flux captures are all this image has, so they must be readable
-        if(flux_ensure_entries_loaded(ctx) != AARUF_STATUS_OK)
+        // The flux captures and bitstreams are all this image has, so they must be readable
+        if(has_flux_block && flux_ensure_entries_loaded(ctx) != AARUF_STATUS_OK)
         {
             FATAL("No user data deduplication table and the flux data block cannot be read, aborting...");
             cleanup_open_failure(ctx);
@@ -751,7 +756,17 @@ AARU_EXPORT void *AARU_CALL aaruf_open(const char *filepath, const bool resume_m
             return NULL;
         }
 
-        TRACE("No user data DDT found but flux data present, opening as flux-only image");
+        if(has_bitstream_block && bitstream_ensure_loaded(ctx) != AARUF_STATUS_OK)
+        {
+            FATAL("No user data deduplication table and the bitstream data block cannot be read, aborting...");
+            cleanup_open_failure(ctx);
+            aaruf_set_open_error(AARUF_ERROR_BITSTREAM_NOT_FOUND);
+
+            TRACE("Exiting aaruf_open() = NULL");
+            return NULL;
+        }
+
+        TRACE("No user data DDT found but flux data or bitstreams present, opening as an image without sectors");
         ctx->no_user_data_ddt = true;
         /* image_info.Sectors stays 0; biggestSectorSize stays 0; sector APIs will reject.
          * The alignment is kept in the (otherwise unused) DDT header too, as aaruf_create() does. */

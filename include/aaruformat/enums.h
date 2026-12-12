@@ -199,7 +199,8 @@ typedef enum
         0x4C505344,  ///< Block containing compressed data stream payload (e.g., flux data, bitstreams).
     ErasureCodingMapBlock = 0x424D4345,  ///< Block containing erasure coding stripe map and recovery metadata.
     TwinSectorTable       = 0x42545754,  ///< Block listing twin sectors (several physical sectors sharing one address).
-    TrackLayoutBlock      = 0x594C4B54   ///< Block listing the physical layout of floppy tracks.
+    TrackLayoutBlock      = 0x594C4B54,  ///< Block listing the physical layout of floppy tracks.
+    BitstreamDataBlock    = 0x53544942   ///< Block listing the bitstreams of the tracks.
 } BlockType;
 
 /**

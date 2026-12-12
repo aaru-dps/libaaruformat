@@ -41,6 +41,7 @@
 #include "structs/options.h"
 #include "structs/tape.h"
 #include "structs/flux.h"
+#include "structs/bitstream.h"
 #include "structs/erasure.h"
 #include "structs/twin.h"
 #include "structs/track_layout.h"

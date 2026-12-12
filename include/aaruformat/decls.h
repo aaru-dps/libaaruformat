@@ -29,6 +29,7 @@
 #include "structs/optical.h"
 #include "structs/twin.h"
 #include "structs/track_layout.h"
+#include "structs/bitstream.h"
 
 #ifdef __cplusplus
 #define EXTERNC extern "C"
@@ -113,6 +114,24 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_flux_capture(void *context, uint32_t h
                                                      uint32_t data_length, const uint8_t *index,
                                                      uint32_t index_length);
 AARU_EXPORT int32_t AARU_CALL aaruf_clear_flux_captures(void *context);
+
+AARU_EXPORT int32_t AARU_CALL aaruf_get_bitstreams(void *context, BitstreamInfo *buffer, size_t *count);
+AARU_EXPORT int32_t AARU_CALL aaruf_read_bitstream(void *context, uint32_t head, uint16_t track, uint8_t subtrack,
+                                                   BitstreamInfo *info, uint8_t *bits, size_t *bits_len,
+                                                   uint32_t *index, size_t *index_count, uint8_t *weak,
+                                                   size_t *weak_len);
+AARU_EXPORT int32_t AARU_CALL aaruf_read_bitstream_cells(void *context, uint32_t head, uint16_t track,
+                                                         uint8_t subtrack, BitstreamCellRun *runs, size_t *count);
+AARU_EXPORT int32_t AARU_CALL aaruf_read_bitstream_sources(void *context, uint32_t head, uint16_t track,
+                                                           uint8_t subtrack, BitstreamSource *sources, size_t *count);
+AARU_EXPORT int32_t AARU_CALL aaruf_read_bitstream_provenance(void *context, uint32_t head, uint16_t track,
+                                                              uint8_t subtrack, char *provenance, size_t *length);
+AARU_EXPORT int32_t AARU_CALL aaruf_write_bitstream(void *context, const BitstreamInfo *info, const uint8_t *bits,
+                                                    const uint32_t *index, size_t index_count, const uint8_t *weak,
+                                                    const BitstreamCellRun *runs, size_t run_count,
+                                                    const BitstreamSource *sources, size_t source_count,
+                                                    const char *provenance_json);
+AARU_EXPORT int32_t AARU_CALL aaruf_clear_bitstreams(void *context);
 
 AARU_EXPORT int32_t AARU_CALL aaruf_read_sector(void *context, uint64_t sector_address, bool negative, uint8_t *data,
                                                 uint32_t *length, uint8_t *sector_status);

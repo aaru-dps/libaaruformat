@@ -229,6 +229,7 @@ AARU_EXPORT int32_t AARU_CALL aaruf_verify_image(void *context)
     const unsigned int entry_count    = utarray_len(index_entries);
     bool               has_ddt_block  = false;
     bool               has_flux_block = false;
+    bool               has_bitstream_block = false;
 
     for(unsigned int i = 0; i < entry_count; i++)
     {
@@ -239,6 +240,7 @@ AARU_EXPORT int32_t AARU_CALL aaruf_verify_image(void *context)
            entry->dataType == kDataTypeUserData)
             has_ddt_block = true;
         if(entry->blockType == FluxDataBlock) has_flux_block = true;
+        if(entry->blockType == BitstreamDataBlock) has_bitstream_block = true;
 
         if(aaruf_fseek(ctx->imageStream, (aaru_off_t)entry->offset, SEEK_SET) != 0)
         {
@@ -539,11 +541,11 @@ AARU_EXPORT int32_t AARU_CALL aaruf_verify_image(void *context)
         }
     }
 
-    /* An image must contain either a user-data DDT or a flux data block (flux-only images are
-     * legitimate). If neither is present the index is structurally invalid. */
-    if(!has_ddt_block && !has_flux_block)
+    /* An image must contain a user-data DDT, a flux data block or a bitstream data block (images without sectors are
+     * legitimate). If none is present the index is structurally invalid. */
+    if(!has_ddt_block && !has_flux_block && !has_bitstream_block)
     {
-        FATAL("Image contains neither a user-data DDT nor a flux data block");
+        FATAL("Image contains no user-data DDT, flux data block or bitstream data block");
         status = AARUF_ERROR_CANNOT_READ_INDEX;
         goto cleanup;
     }

@@ -1203,6 +1203,28 @@ typedef enum
     kFloppyAddressNegative = 3   ///< A negative sector
 } FloppyAddressKind;
 
+/** \enum BitstreamConstruction
+ *  \brief How a bitstream was built. Stored as uint8_t.
+ */
+typedef enum
+{
+    kBitstreamConstructionUnknown          = 0,  ///< Not recorded
+    kBitstreamConstructionSingleRevolution = 1,  ///< The cells of one revolution of one capture
+    kBitstreamConstructionComposite        = 2,  ///< Spliced from several revolutions, inside gaps only
+    kBitstreamConstructionConsensus        = 3,  ///< The cell-wise majority of several aligned revolutions
+    kBitstreamConstructionImported         = 4,  ///< Read from a bitstream image format
+    kBitstreamConstructionJoint            = 5   ///< Decoded from several revolutions at once
+} BitstreamConstruction;
+
+/** \enum BitstreamFlags
+ *  \brief Flags of a bitstream. Stored as uint16_t.
+ */
+typedef enum
+{
+    kBitstreamHasWeakMask    = 0x0001,  ///< The payload has a weak mask
+    kBitstreamHasWriteSplice = 0x0002   ///< writeSplice is valid
+} BitstreamFlags;
+
 /** @} */ /* end of FloppyLayout group */
 
 // NOLINTEND(readability-identifier-naming)

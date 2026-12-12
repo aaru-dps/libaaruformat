@@ -303,6 +303,7 @@ add_library(aaruformat
             include/aaruformat/structs/tape.h
             src/blocks/tape.c
             src/blocks/flux.c
+            src/blocks/bitstream.c
             src/lib/aes128.c
             src/lib/aes128.h
             src/lib/utf8_path.c

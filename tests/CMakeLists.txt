@@ -134,6 +134,7 @@ add_executable(tests_run
     reed_solomon.cpp
     erasure_coding.cpp
     flux_only_image.cpp
+    bitstream.cpp
     dpm.cpp
     dumphw.cpp
     log.cpp

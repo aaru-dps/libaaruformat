@@ -5679,9 +5679,18 @@ int32_t aaruf_finalize_write(aaruformat_context *ctx)
         if(res != AARUF_STATUS_OK) return res;
     }
 
-    // A valid image has sectors, flux captures, or both. One created without sectors that got no flux capture has
-    // neither: it is finished as any other, so nothing is left half written, but the caller is told.
-    const bool no_content = ctx->no_user_data_ddt && !flux_block_is_indexed(ctx);
+    // Write the bitstream block
+    if(ctx->dirty_bitstream_block)
+    {
+        res = write_bitstream_blocks(ctx);
+        if(res != AARUF_STATUS_OK) return res;
+    }
+
+    // A valid image has sectors, flux captures, bitstreams, or any combination. One created without sectors that got
+    // neither flux captures nor bitstreams has none: it is finished as any other, so nothing is left half written, but
+    // the caller is told.
+    const bool no_content =
+        ctx->no_user_data_ddt && !flux_block_is_indexed(ctx) && !bitstream_block_is_indexed(ctx);
 
     // Write MODE 2 subheader data block
     if(ctx->dirty_mode2_subheaders_block) write_mode2_subheaders_block(ctx);
