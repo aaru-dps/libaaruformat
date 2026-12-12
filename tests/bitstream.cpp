@@ -511,3 +511,102 @@ TEST(Bitstream, damaged_block_of_image_without_sectors_does_not_open)
 
     std::remove(kPath);
 }
+
+namespace
+{
+/// Offset of the first block of a type and data type in the image, 0 if it has none.
+uint64_t find_block_of_data_type(const char *path, uint32_t block_type, uint16_t data_type)
+{
+    FILE *f = fopen(path, "rb");
+    if(f == nullptr) return 0;
+
+    uint64_t     found = 0;
+    AaruHeaderV2 header;
+    IndexHeader3 index_header;
+    if(fread(&header, sizeof(header), 1, f) == 1 && fseek(f, static_cast<long>(header.indexOffset), SEEK_SET) == 0 &&
+       fread(&index_header, sizeof(index_header), 1, f) == 1 && index_header.identifier == IndexBlock3)
+        for(uint64_t i = 0; i < index_header.entries && found == 0; i++)
+        {
+            IndexEntry entry;
+            if(fread(&entry, sizeof(entry), 1, f) != 1) break;
+            if(entry.blockType == block_type && entry.dataType == data_type) found = entry.offset;
+        }
+
+    fclose(f);
+    return found;
+}
+
+bool damage(const char *path, uint64_t offset)
+{
+    FILE *f = fopen(path, "r+b");
+    if(f == nullptr) return false;
+
+    const uint8_t garbage[8] = {0xDE, 0xAD, 0xBE, 0xEF, 0xDE, 0xAD, 0xBE, 0xEF};
+    const bool    ok         = fseek(f, static_cast<long>(offset), SEEK_SET) == 0 &&
+                    fwrite(garbage, 1, sizeof(garbage), f) == sizeof(garbage);
+    fclose(f);
+    return ok;
+}
+}  // namespace
+
+/// Bitstream blocks are protected by erasure coding: a damaged bitstream data block, or a damaged payload, in its
+/// header or in its data, is read back from the parity, in images with and without sectors.
+TEST(Bitstream, damaged_blocks_are_recovered_by_erasure_coding)
+{
+    constexpr const char *kPath = "test_bitstreams_ec.aif";
+
+    for(uint64_t sectors : {16ull, 0ull})
+        for(const char *options : {"compress=false", "compress=true"})
+            for(int target = 0; target < 4; target++)
+            {
+                SCOPED_TRACE(testing::Message() << "sectors=" << sectors << " options=" << options
+                                                << " target=" << target);
+
+                const Track a = make_track(0, 0, 100000, 1, true);
+                const Track b = make_track(1, 0, 100008, 2, false);
+
+                void *context = create_image(kPath, sectors, options);
+                ASSERT_NE(context, nullptr);
+                ASSERT_EQ(aaruf_set_erasure_coding(context, 1 /* RS-Vandermonde */, 4, 2), AARUF_STATUS_OK);
+                if(sectors != 0)
+                {
+                    uint8_t sector[512];
+                    memset(sector, 0x11, sizeof(sector));
+                    for(uint64_t i = 0; i < sectors; i++)
+                        ASSERT_EQ(aaruf_write_sector(context, i, false, sector, SectorStatusDumped, sizeof(sector)),
+                                  AARUF_STATUS_OK);
+                }
+                ASSERT_EQ(write_track(context, a), AARUF_STATUS_OK);
+                ASSERT_EQ(write_track(context, b), AARUF_STATUS_OK);
+                ASSERT_EQ(aaruf_close(context), AARUF_STATUS_OK);
+
+                uint64_t offset = 0;
+                switch(target)
+                {
+                    case 0:  // bitstream data block header
+                        offset = find_block(kPath, BitstreamDataBlock);
+                        break;
+                    case 1:  // its entries
+                        offset = find_block(kPath, BitstreamDataBlock) + sizeof(BitstreamHeader) + 4;
+                        break;
+                    case 2:  // a payload's header
+                        offset = find_block_of_data_type(kPath, DataStreamPayloadBlock, kDataTypeBitstreamData);
+                        break;
+                    default:  // a payload's data
+                        offset = find_block_of_data_type(kPath, DataStreamPayloadBlock, kDataTypeBitstreamData) +
+                                 sizeof(DataStreamPayloadHeader) + 100;
+                        break;
+                }
+                ASSERT_GT(offset, 64u);
+                ASSERT_TRUE(damage(kPath, offset));
+
+                context = aaruf_open(kPath, false, nullptr);
+                ASSERT_NE(context, nullptr);
+                EXPECT_EQ(count_bitstreams(context), 2u);
+                expect_track(context, a);
+                expect_track(context, b);
+                EXPECT_EQ(aaruf_close(context), AARUF_STATUS_OK);
+            }
+
+    std::remove(kPath);
+}

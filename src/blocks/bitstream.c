@@ -38,6 +38,7 @@
 #include "aaruformat/structs/index.h"
 #include "consts.h"
 #include "decls.h"
+#include "erasure_internal.h"
 #include "internal.h"
 #include "log.h"
 #include "utarray.h"
@@ -193,63 +194,120 @@ bool bitstream_block_is_indexed(const aaruformat_context *ctx)
     return false;
 }
 
-/** Reads the bitstream data block at the offset the index gives. */
-static int32_t read_bitstream_block(aaruformat_context *ctx, uint64_t offset)
+/** Length of the image file, or 0 if it cannot be known. */
+static uint64_t image_length(const aaruformat_context *ctx)
 {
+    if(aaruf_fseek(ctx->imageStream, 0, SEEK_END) < 0) return 0;
+    const aaru_off_t length = aaruf_ftell(ctx->imageStream);
+    return length < 0 ? 0 : (uint64_t)length;
+}
+
+/**
+ * Reads a block as stored: its header of header_size bytes, then body_length(header) bytes. Caller frees *raw.
+ * Nothing is checked but that the block is inside the file.
+ */
+static int32_t read_raw_block(const aaruformat_context *ctx, uint64_t offset, size_t header_size,
+                              uint64_t (*body_length)(const uint8_t *header), uint8_t **raw, size_t *raw_length)
+{
+    const uint64_t file_length = image_length(ctx);
+    uint8_t        header[64];
+
+    if(header_size > sizeof(header) || offset + header_size > file_length ||
+       aaruf_fseek(ctx->imageStream, (aaru_off_t)offset, SEEK_SET) < 0 ||
+       fread(header, 1, header_size, ctx->imageStream) != header_size)
+        return AARUF_ERROR_CANNOT_READ_BLOCK;
+
+    const uint64_t length = header_size + body_length(header);
+    if(length > UINT32_MAX || offset + length > file_length) return AARUF_ERROR_CANNOT_READ_BLOCK;
+
+    uint8_t *data = malloc(length);
+    if(data == NULL) return AARUF_ERROR_NOT_ENOUGH_MEMORY;
+
+    memcpy(data, header, header_size);
+    if(length > header_size &&
+       fread(data + header_size, 1, length - header_size, ctx->imageStream) != length - header_size)
+    {
+        free(data);
+        return AARUF_ERROR_CANNOT_READ_BLOCK;
+    }
+
+    *raw        = data;
+    *raw_length = length;
+    return AARUF_STATUS_OK;
+}
+
+/**
+ * Reads a block, and when it cannot be read or parse() refuses it, gets it back from the erasure coding parity, as it
+ * was written, and parses that. A recovered block may be followed by padding, so parse() must take the lengths from
+ * the block's header.
+ */
+static int32_t load_block(aaruformat_context *ctx, uint64_t offset, size_t header_size,
+                          uint64_t (*body_length)(const uint8_t *header),
+                          int32_t (*parse)(aaruformat_context *ctx, const uint8_t *raw, size_t length, void *out),
+                          void *out)
+{
+    uint8_t *raw    = NULL;
+    size_t   length = 0;
+    int32_t  res    = read_raw_block(ctx, offset, header_size, body_length, &raw, &length);
+
+    if(res == AARUF_STATUS_OK) res = parse(ctx, raw, length, out);
+
+    free(raw);
+
+    if(res == AARUF_STATUS_OK || res == AARUF_ERROR_NOT_ENOUGH_MEMORY || !ctx->ec_recovery_available) return res;
+
+    uint8_t *recovered      = NULL;
+    uint32_t recovered_size = 0;
+
+    if(ec_recover_meta_block(ctx, offset, &recovered, &recovered_size) != AARUF_STATUS_OK || recovered == NULL)
+        return res;
+
+    TRACE("EC recovery succeeded for the bitstream block at offset %" PRIu64, offset);
+
+    res = parse(ctx, recovered, recovered_size, out);
+    free(recovered);
+    return res;
+}
+
+static uint64_t bitstream_block_body(const uint8_t *header)
+{
+    BitstreamHeader h;
+    memcpy(&h, header, sizeof(h));
+    return (uint64_t)h.entries * sizeof(BitstreamEntry) + h.provenanceLength;
+}
+
+/** Checks a bitstream data block as stored and makes it the context's. */
+static int32_t parse_bitstream_block(aaruformat_context *ctx, const uint8_t *raw, size_t raw_length, void *unused)
+{
+    (void)unused;
+
     BitstreamHeader header;
-
-    if(aaruf_fseek(ctx->imageStream, (aaru_off_t)offset, SEEK_SET) < 0 ||
-       aaruf_ftell(ctx->imageStream) != (aaru_off_t)offset)
-    {
-        FATAL("Could not seek to bitstream data block at %" PRIu64, offset);
-        return AARUF_ERROR_CANNOT_READ_BLOCK;
-    }
-
-    if(fread(&header, 1, sizeof(BitstreamHeader), ctx->imageStream) != sizeof(BitstreamHeader))
-    {
-        FATAL("Could not read bitstream data block header");
-        return AARUF_ERROR_CANNOT_READ_BLOCK;
-    }
+    if(raw_length < sizeof(header)) return AARUF_ERROR_CANNOT_READ_BLOCK;
+    memcpy(&header, raw, sizeof(header));
 
     if(header.identifier != BitstreamDataBlock)
     {
-        FATAL("Incorrect identifier for bitstream data block at %" PRIu64, offset);
+        FATAL("Incorrect identifier for bitstream data block");
         return AARUF_ERROR_CANNOT_READ_BLOCK;
     }
 
     const uint64_t entries_length = (uint64_t)header.entries * sizeof(BitstreamEntry);
     const uint64_t length         = entries_length + header.provenanceLength;
+    if(length > UINT32_MAX || sizeof(header) + length > raw_length) return AARUF_ERROR_CANNOT_READ_BLOCK;
 
-    if(length > UINT32_MAX)
-    {
-        FATAL("Bitstream data block too large (%" PRIu64 " bytes)", length);
-        return AARUF_ERROR_CANNOT_READ_BLOCK;
-    }
-
-    uint8_t *data = NULL;
-    if(length != 0)
-    {
-        data = malloc(length);
-        if(data == NULL)
-        {
-            FATAL("Could not allocate %" PRIu64 " bytes for the bitstream data block", length);
-            return AARUF_ERROR_NOT_ENOUGH_MEMORY;
-        }
-
-        if(fread(data, 1, length, ctx->imageStream) != length)
-        {
-            free(data);
-            FATAL("Could not read the bitstream data block");
-            return AARUF_ERROR_CANNOT_READ_BLOCK;
-        }
-    }
-
+    const uint8_t *data  = raw + sizeof(header);
     const uint64_t crc64 = length != 0 ? aaruf_crc64_data(data, (uint32_t)length) : 0;
     if(crc64 != header.crc64)
     {
-        free(data);
         FATAL("Incorrect CRC in bitstream data block: 0x%" PRIx64 " found, expected 0x%" PRIx64, crc64, header.crc64);
         return AARUF_ERROR_INVALID_BLOCK_CRC;
+    }
+
+    // Every provenance string must end before the block does
+    if(header.provenanceLength != 0 && data[length - 1] != 0)
+    {
+        FATAL("Bitstream provenance strings are not terminated");
+        return AARUF_ERROR_CANNOT_READ_BLOCK;
     }
 
     BitstreamEntry *entries    = NULL;
@@ -258,44 +316,34 @@ static int32_t read_bitstream_block(aaruformat_context *ctx, uint64_t offset)
     if(header.entries != 0)
     {
         entries = malloc(entries_length);
-        if(entries == NULL)
-        {
-            free(data);
-            return AARUF_ERROR_NOT_ENOUGH_MEMORY;
-        }
+        if(entries == NULL) return AARUF_ERROR_NOT_ENOUGH_MEMORY;
         memcpy(entries, data, entries_length);
     }
 
     if(header.provenanceLength != 0)
     {
-        // Every string must end before the block does
-        if(data[length - 1] != 0)
-        {
-            free(entries);
-            free(data);
-            FATAL("Bitstream provenance strings are not terminated");
-            return AARUF_ERROR_CANNOT_READ_BLOCK;
-        }
-
         provenance = malloc(header.provenanceLength);
         if(provenance == NULL)
         {
             free(entries);
-            free(data);
             return AARUF_ERROR_NOT_ENOUGH_MEMORY;
         }
         memcpy(provenance, data + entries_length, header.provenanceLength);
     }
-
-    free(data);
 
     free_stored_bitstreams(ctx);
     ctx->bitstream_header     = header;
     ctx->bitstream_entries    = entries;
     ctx->bitstream_provenance = provenance;
 
-    TRACE("Found %u bitstreams at position %" PRIu64, header.entries, offset);
+    TRACE("Found %u bitstreams", header.entries);
     return AARUF_STATUS_OK;
+}
+
+/** Reads the bitstream data block at the offset the index gives, recovering it when it is damaged. */
+static int32_t read_bitstream_block(aaruformat_context *ctx, uint64_t offset)
+{
+    return load_block(ctx, offset, sizeof(BitstreamHeader), bitstream_block_body, parse_bitstream_block, NULL);
 }
 
 /**
@@ -429,128 +477,118 @@ AARU_EXPORT int32_t AARU_CALL aaruf_get_bitstreams(void *context, BitstreamInfo 
     return AARUF_STATUS_OK;
 }
 
-/** Reads, decompresses and checks the payload of a bitstream stored in the image. Caller frees *payload. */
-static int32_t read_stored_payload(const aaruformat_context *ctx, const BitstreamEntry *entry, uint8_t **payload,
-                                   uint32_t *payload_length)
+/** A payload, decompressed and checked. */
+typedef struct
 {
-    const uint64_t offset = entry->payloadOffset << ctx->bitstream_header.blockAlignmentShift;
+    uint8_t *data;
+    uint32_t length;
+} parsed_payload;
+
+static uint64_t payload_block_body(const uint8_t *header)
+{
+    DataStreamPayloadHeader h;
+    memcpy(&h, header, sizeof(h));
+    return h.cmpLength;
+}
+
+/** Checks a bitstream's data stream payload block as stored, and decompresses it. */
+static int32_t parse_payload(aaruformat_context *ctx, const uint8_t *raw, size_t raw_length, void *out)
+{
+    (void)ctx;
 
     DataStreamPayloadHeader header;
-    if(aaruf_fseek(ctx->imageStream, (aaru_off_t)offset, SEEK_SET) < 0 ||
-       fread(&header, 1, sizeof(DataStreamPayloadHeader), ctx->imageStream) != sizeof(DataStreamPayloadHeader))
-    {
-        FATAL("Could not read bitstream payload header at %" PRIu64, offset);
-        return AARUF_ERROR_CANNOT_READ_BLOCK;
-    }
+    if(raw_length < sizeof(header)) return AARUF_ERROR_CANNOT_READ_BLOCK;
+    memcpy(&header, raw, sizeof(header));
 
     if(header.identifier != DataStreamPayloadBlock || header.dataType != kDataTypeBitstreamData)
     {
-        FATAL("Block at %" PRIu64 " is not a bitstream payload", offset);
+        FATAL("Block is not a bitstream payload");
         return AARUF_ERROR_CANNOT_READ_BLOCK;
     }
 
-    uint8_t *cmp = NULL;
-    if(header.cmpLength != 0)
-    {
-        cmp = malloc(header.cmpLength);
-        if(cmp == NULL) return AARUF_ERROR_NOT_ENOUGH_MEMORY;
+    if(sizeof(header) + (uint64_t)header.cmpLength > raw_length) return AARUF_ERROR_CANNOT_READ_BLOCK;
 
-        if(fread(cmp, 1, header.cmpLength, ctx->imageStream) != header.cmpLength)
-        {
-            free(cmp);
-            FATAL("Could not read bitstream payload at %" PRIu64, offset);
-            return AARUF_ERROR_CANNOT_READ_BLOCK;
-        }
-    }
+    const uint8_t *cmp = raw + sizeof(header);
 
-    if((cmp != NULL ? aaruf_crc64_data(cmp, header.cmpLength) : 0) != header.cmpCrc64)
+    if((header.cmpLength != 0 ? aaruf_crc64_data(cmp, header.cmpLength) : 0) != header.cmpCrc64)
     {
-        free(cmp);
-        FATAL("Bitstream payload compressed CRC mismatch at %" PRIu64, offset);
+        FATAL("Bitstream payload compressed CRC mismatch");
         return AARUF_ERROR_INVALID_BLOCK_CRC;
     }
 
-    uint8_t *raw = NULL;
+    uint8_t *data = NULL;
+    if(header.length != 0)
+    {
+        data = malloc(header.length);
+        if(data == NULL) return AARUF_ERROR_NOT_ENOUGH_MEMORY;
+    }
+
     switch((CompressionType)header.compression)
     {
         case kCompressionNone:
             if(header.cmpLength != header.length)
             {
-                free(cmp);
+                free(data);
                 return AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK;
             }
-            raw = cmp;
-            cmp = NULL;
+            if(header.length != 0) memcpy(data, cmp, header.length);
             break;
         case kCompressionLzma:
         {
-            if(header.cmpLength <= LZMA_PROPERTIES_LENGTH || header.length == 0)
+            size_t dst_len = header.length;
+            size_t src_len = header.cmpLength > LZMA_PROPERTIES_LENGTH ? header.cmpLength - LZMA_PROPERTIES_LENGTH : 0;
+            if(src_len == 0 || header.length == 0 ||
+               aaruf_lzma_decode_buffer(data, &dst_len, cmp + LZMA_PROPERTIES_LENGTH, &src_len, cmp,
+                                        LZMA_PROPERTIES_LENGTH) != 0 ||
+               dst_len != header.length)
             {
-                free(cmp);
-                return AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK;
-            }
-
-            raw = malloc(header.length);
-            if(raw == NULL)
-            {
-                free(cmp);
-                return AARUF_ERROR_NOT_ENOUGH_MEMORY;
-            }
-
-            size_t  dst_len = header.length;
-            size_t  src_len = header.cmpLength - LZMA_PROPERTIES_LENGTH;
-            int32_t err     = aaruf_lzma_decode_buffer(raw, &dst_len, cmp + LZMA_PROPERTIES_LENGTH, &src_len, cmp,
-                                                       LZMA_PROPERTIES_LENGTH);
-            if(err != 0 || dst_len != header.length)
-            {
-                free(raw);
-                free(cmp);
-                FATAL("Could not decompress bitstream payload (LZMA error %d)", err);
+                free(data);
+                FATAL("Could not decompress bitstream payload (LZMA)");
                 return AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK;
             }
             break;
         }
         case kCompressionZstd:
-        {
-            if(header.cmpLength == 0 || header.length == 0)
+            if(header.cmpLength == 0 || header.length == 0 ||
+               aaruf_zstd_decode_buffer(data, header.length, cmp, header.cmpLength) != header.length)
             {
-                free(cmp);
-                return AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK;
-            }
-
-            raw = malloc(header.length);
-            if(raw == NULL)
-            {
-                free(cmp);
-                return AARUF_ERROR_NOT_ENOUGH_MEMORY;
-            }
-
-            if(aaruf_zstd_decode_buffer(raw, header.length, cmp, header.cmpLength) != header.length)
-            {
-                free(raw);
-                free(cmp);
+                free(data);
                 FATAL("Could not decompress bitstream payload (zstd)");
                 return AARUF_ERROR_CANNOT_DECOMPRESS_BLOCK;
             }
             break;
-        }
         default:
-            free(cmp);
+            free(data);
             FATAL("Unsupported bitstream payload compression %u", header.compression);
             return AARUF_ERROR_UNSUPPORTED_COMPRESSION;
     }
 
-    free(cmp);
-
-    if((raw != NULL ? aaruf_crc64_data(raw, header.length) : 0) != header.crc64)
+    if((data != NULL ? aaruf_crc64_data(data, header.length) : 0) != header.crc64)
     {
-        free(raw);
-        FATAL("Bitstream payload CRC mismatch at %" PRIu64, offset);
+        free(data);
+        FATAL("Bitstream payload CRC mismatch");
         return AARUF_ERROR_INVALID_BLOCK_CRC;
     }
 
-    *payload        = raw;
-    *payload_length = header.length;
+    parsed_payload *result = out;
+    result->data           = data;
+    result->length         = header.length;
+    return AARUF_STATUS_OK;
+}
+
+/** Reads the payload of a bitstream stored in the image, recovering it when it is damaged. Caller frees *payload. */
+static int32_t read_stored_payload(aaruformat_context *ctx, const BitstreamEntry *entry, uint8_t **payload,
+                                   uint32_t *payload_length)
+{
+    const uint64_t offset = entry->payloadOffset << ctx->bitstream_header.blockAlignmentShift;
+    parsed_payload result = {NULL, 0};
+
+    const int32_t res =
+        load_block(ctx, offset, sizeof(DataStreamPayloadHeader), payload_block_body, parse_payload, &result);
+    if(res != AARUF_STATUS_OK) return res;
+
+    *payload        = result.data;
+    *payload_length = result.length;
     return AARUF_STATUS_OK;
 }
 
