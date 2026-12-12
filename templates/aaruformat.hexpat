@@ -1447,6 +1447,41 @@ struct FluxDataBlock
     FluxEntry   entries[header.entries];
 };
 
+struct BitstreamEntry
+{
+    u32 head;
+    u16 track;
+    u8  subtrack;
+    u8  construction;
+    u16 encoding;
+    u16 flags;
+    u32 bitLength;
+    u64 nominalCellTime;
+    u32 writeSplice;
+    u16 indexCount;
+    u16 agreement;
+    u32 cellRunCount;
+    u32 sourceCount;
+    u32 provenance;
+    u64 payloadOffset;
+};
+
+struct BitstreamHeader
+{
+    BlockType identifier;
+    u32       entries;
+    u8        blockAlignmentShift;
+    u32       provenanceLength;
+    u64       crc64;
+};
+
+struct BitstreamDataBlock
+{
+    BitstreamHeader header;
+    BitstreamEntry  entries[header.entries];
+    char            provenance[header.provenanceLength];
+};
+
 struct DataStreamPayloadHeader
 {
     BlockType       identifier;
@@ -1550,6 +1585,7 @@ struct IndexEntry
         (BlockType::CompactDiscIndexesBlock):      CompactDiscIndexesBlock *compactDiscIndexes  : u64 [[inline]];
         (BlockType::Index3):                       Index                   *index               : u64 [[inline]];
         (BlockType::FluxDataBlock):                FluxDataBlock           *fluxData            : u64 [[inline]];
+        (BlockType::BitstreamDataBlock):           BitstreamDataBlock      *bitstreamData       : u64 [[inline]];
         (BlockType::DataStreamPayloadBlock):       DataStreamPayloadBlock  *dataStreamPayload   : u64 [[inline]];
         (BlockType::TwinSectorTable):              TwinSectorTable         *twinSectors         : u64 [[inline]];
         (BlockType::TrackLayoutBlock):             TrackLayoutBlock        *trackLayout         : u64 [[inline]];

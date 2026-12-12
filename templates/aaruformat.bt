@@ -767,7 +767,8 @@ enum <uint> BlockType
     AaruMetadataJsonBlock        = 0x444D534A,
     ErasureCodingMapBlock        = 0x424D4345,
     TwinSectorTable              = 0x42545754,
-    TrackLayoutBlock             = 0x594C4B54
+    TrackLayoutBlock             = 0x594C4B54,
+    BitstreamDataBlock           = 0x53544942
 };
 
 enum <byte> TrackType
@@ -1234,6 +1235,38 @@ typedef struct
         ubyte payload[cmpLength];
 } TwinSectorTableHeader;
 
+typedef struct
+{
+    uint   head;
+    ushort track;
+    ubyte  subtrack;
+    ubyte  construction;
+    ushort encoding;
+    ushort flags <format=binary>;
+    uint   bitLength;
+    uint64 nominalCellTime;
+    uint   writeSplice;
+    ushort indexCount;
+    ushort agreement;
+    uint   cellRunCount;
+    uint   sourceCount;
+    uint   provenance;
+    uint64 payloadOffset;
+} BitstreamEntry;
+
+typedef struct
+{
+    BlockType identifier;
+    uint      entries;
+    ubyte     blockAlignmentShift;
+    uint      provenanceLength;
+    uint64    crc64 <format=hex>;
+    if(entries > 0)
+        BitstreamEntry bitstreams[entries];
+    if(provenanceLength > 0)
+        char provenance[provenanceLength];
+} BitstreamHeader;
+
 enum <ushort> FloppyEncoding
 {
     FloppyEncodingUnknown      = 0,
@@ -1545,6 +1578,9 @@ for(i = 0; i < index.entries; i++)
             break;
         case TrackLayoutBlock:
             TrackLayoutHeader trackLayout;
+            break;
+        case BitstreamDataBlock:
+            BitstreamHeader bitstreams;
             break;
     }
 }

@@ -144,4 +144,12 @@ An image has user data, flux data, or both: the deduplication table of type `Use
 | Draft
 | Natalia Portillo
 | Define the floppy track layout block, its address mappings and their flags, sector skew tables and the floppy encodings.
+
+| 12 December 2026
+| 2.0dl
+| Draft
+| Natalia Portillo
+| Define the bitstream data block: one bitstream per track, stored in data stream payload blocks, with index offsets, weak mask, cell time runs, sources and provenance.
+
+An image has user data, flux data, bitstream data, or any combination of them, and at least one.
 |===

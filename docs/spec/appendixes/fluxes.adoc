@@ -85,11 +85,12 @@ Digital images can contain different combinations of data types:
 
 User data is present when the index has a deduplication table of type `UserData`, which is its single or primary table.
 Flux data is present when the index has a flux data block (`FLUX`) with at least one entry.
-An image *MUST* have at least one of them: an image with neither is invalid, and readers *MUST* reject it.
+Bitstream data is present when the index has a bitstream data block (`BITS`) with at least one entry.
+An image *MUST* have at least one of the three: an image with none is invalid, and readers *MUST* reject it.
 
-An image with flux data and no deduplication table of type `UserData` has no sectors.
+An image with flux data or bitstream data and no deduplication table of type `UserData` has no sectors.
 Readers *MUST NOT* take it as damaged, and *MUST* report that sectors are not present when they are requested.
-When the index has a deduplication table of type `UserData` that cannot be read, the image is damaged: readers *MUST NOT* present it as an image with flux data only.
+When the index has a deduplication table of type `UserData` that cannot be read, the image is damaged: readers *MUST NOT* present it as an image with flux or bitstream data only.
 
 Each format has specific use cases depending on the accuracy, fidelity, and target preservation needs.
 
