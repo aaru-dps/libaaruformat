@@ -127,6 +127,7 @@ add_executable(tests_run
     erasure_coding.cpp
     flux_only_image.cpp
     dpm.cpp
+    dumphw.cpp
     log.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/log.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/ddt/hash_map.c

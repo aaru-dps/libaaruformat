@@ -627,12 +627,10 @@ AARU_EXPORT int32_t AARU_CALL aaruf_set_dumphw(void *context, uint8_t *data, siz
         if(field##_length > 0)                                                      \
         {                                                                           \
             if(field##_length > length - pos) goto invalid_data;                    \
-            /* Allocate only field##_length bytes, since input is NUL-terminated */ \
-            copy[e].field = (uint8_t *)calloc(1, field##_length);                   \
+            /* Strings need no terminator: keep every byte, and add one past them */ \
+            copy[e].field = (uint8_t *)calloc(1, field##_length + 1);               \
             if(copy[e].field == NULL) goto free_copy_and_error;                     \
             memcpy(copy[e].field, data + pos, field##_length);                      \
-            /* Ensure NUL-termination in case input is malformed */                 \
-            copy[e].field[field##_length - 1] = '\0';                               \
             pos += field##_length;                                                  \
         }                                                                           \
     } while(0)
