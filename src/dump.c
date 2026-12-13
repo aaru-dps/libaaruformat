@@ -97,14 +97,14 @@ static void free_dump_hardware_entries(DumpHardwareEntriesWithData *entries, uin
  *         - The context magic number doesn't match AARU_MAGIC (invalid context type)
  *         - The context was not properly initialized by aaruf_open() or aaruf_create()
  *
- * @retval AARUF_ERROR_CANNOT_READ_BLOCK (-6) The dump hardware block is not present. This occurs when:
+ * @retval AARUF_ERROR_CANNOT_READ_BLOCK (-7) The dump hardware block is not present. This occurs when:
  *         - The image was created without dump hardware information
  *         - ctx->dumpHardwareEntriesWithData is NULL (no data loaded)
  *         - ctx->dumpHardwareHeader.entries == 0 (no hardware entries)
  *         - ctx->dumpHardwareHeader.identifier doesn't equal DumpHardwareBlock
  *         - The dump hardware block was not found during image opening
  *
- * @retval AARUF_ERROR_BUFFER_TOO_SMALL (-12) The provided buffer is insufficient. This occurs when:
+ * @retval AARUF_ERROR_BUFFER_TOO_SMALL (-10) The provided buffer is insufficient. This occurs when:
  *         - buffer is NULL (size query mode)
  *         - The input *length is less than sizeof(DumpHardwareHeader) + payload length
  *         - The *length parameter is updated to contain the required buffer size
@@ -440,28 +440,28 @@ AARU_EXPORT int32_t AARU_CALL aaruf_get_dumphw(void *context, uint8_t *buffer, s
  *         - The context magic number doesn't match AARU_MAGIC (invalid context type)
  *         - The context was not properly initialized by aaruf_create()
  *
- * @retval AARUF_READ_ONLY (-13) The context is not opened for writing. This occurs when:
+ * @retval AARUF_READ_ONLY (-22) The context is not opened for writing. This occurs when:
  *         - The image was opened with aaruf_open() instead of aaruf_create()
  *         - The context's isWriting flag is false
  *         - Attempting to modify a read-only image
  *
- * @retval AARUF_ERROR_CANNOT_READ_BLOCK (-6) Invalid block identifier. This occurs when:
+ * @retval AARUF_ERROR_CANNOT_READ_BLOCK (-7) Invalid block identifier. This occurs when:
  *         - The identifier field in the DumpHardwareHeader doesn't equal DumpHardwareBlock
  *         - The data buffer doesn't contain a valid dump hardware block
  *         - The block type is incorrect or corrupted
  *
- * @retval AARUF_ERROR_INCORRECT_DATA_SIZE (-11) Invalid data or length. This occurs when:
+ * @retval AARUF_ERROR_INCORRECT_DATA_SIZE (-26) Invalid data or length. This occurs when:
  *         - The data parameter is NULL
  *         - The length parameter is 0 (empty block)
  *         - The buffer length doesn't match sizeof(DumpHardwareHeader) + header.length
  *         - Length inconsistency indicates corrupted or incomplete block data
  *
- * @retval AARUF_ERROR_INVALID_BLOCK_CRC (-10) CRC64 checksum mismatch. This occurs when:
+ * @retval AARUF_ERROR_INVALID_BLOCK_CRC (-18) CRC64 checksum mismatch. This occurs when:
  *         - The calculated CRC64 over the payload doesn't match header.crc64
  *         - Block data is corrupted or tampered with
  *         - Block was not properly constructed or serialized
  *
- * @retval AARUF_ERROR_NOT_ENOUGH_MEMORY (-8) Memory allocation failed. This occurs when:
+ * @retval AARUF_ERROR_NOT_ENOUGH_MEMORY (-9) Memory allocation failed. This occurs when:
  *         - calloc() or malloc() failed to allocate memory for entries array
  *         - Failed to allocate memory for any string field (manufacturer, model, etc.)
  *         - Failed to allocate memory for extent arrays
