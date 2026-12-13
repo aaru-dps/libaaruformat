@@ -802,6 +802,19 @@ enum BlockType : u32
     ErasureCodingMapBlock        = 0x424D4345
 };
 
+enum FloppyDriveType : u8
+{
+    Unknown          = 0,
+    TwoInch          = 1,
+    TwoAndHalfInch   = 2,
+    ThreeInch        = 3,
+    ThreeAndQuarter  = 4,
+    ThreeAndHalf     = 5,
+    FourInch         = 6,
+    FiveAndQuarter   = 7,
+    EightInch        = 8
+};
+
 enum TrackType : u8
 {
     Audio           = 0,
@@ -1127,6 +1140,7 @@ struct DumpTrackExtent
 
 struct DumpHardwareTracksEntry
 {
+    FloppyDriveType driveType;
     u32             extentCount;
     DumpTrackExtent extents[extentCount];
 };

@@ -83,13 +83,19 @@ std::vector<uint8_t> BuildDumpHw(const uint16_t entries)
     return block;
 }
 
-/// Builds a serialized Dump Hardware Tracks block, one entry per element of @p entries.
-std::vector<uint8_t> BuildTracks(const std::vector<std::vector<DumpTrackExtent>> &entries)
+/// Builds a serialized Dump Hardware Tracks block, one entry per element of @p entries, with the drive types in
+/// @p types (unknown for those it does not have).
+std::vector<uint8_t> BuildTracks(const std::vector<std::vector<DumpTrackExtent>> &entries,
+                                 const std::vector<uint8_t>                       &types = {})
 {
     std::vector<uint8_t> payload;
 
-    for(const auto &extents : entries)
+    for(size_t e = 0; e < entries.size(); e++)
     {
+        const auto   &extents = entries[e];
+        const uint8_t type    = e < types.size() ? types[e] : FloppyDriveTypeUnknown;
+        Append(payload, &type, sizeof(type));
+
         const auto count = static_cast<uint32_t>(extents.size());
         Append(payload, &count, sizeof(count));
         if(!extents.empty()) Append(payload, extents.data(), extents.size() * sizeof(DumpTrackExtent));
@@ -125,7 +131,8 @@ DumpTrackExtent MakeExtent(uint32_t start_head, uint32_t end_head, uint16_t star
 /// Two entries: the first read nothing as tracks, the second read two ranges.
 std::vector<uint8_t> TwoEntryTracks()
 {
-    return BuildTracks({{}, {MakeExtent(0, 1, 0, 39, 0, 0), MakeExtent(0, 0, 40, 79, 0, 3)}});
+    return BuildTracks({{}, {MakeExtent(0, 1, 0, 39, 0, 0), MakeExtent(0, 0, 40, 79, 0, 3)}},
+                       {FloppyDriveTypeUnknown, FloppyDriveTypeThreeAndHalf});
 }
 
 /// Creates a Mode 1 CD image with all its sectors written, leaving it open for writing.
@@ -365,8 +372,10 @@ TEST(DumpHardwareTracks, SetRejectsInvalidBlocks)
     // An extent count beyond the payload, with a valid CRC
     {
         std::vector<uint8_t> payload;
+        const uint8_t        type   = FloppyDriveTypeEightInch;
         const uint32_t       count  = 1000;
         const auto           extent = MakeExtent(0, 0, 0, 0, 0, 0);
+        Append(payload, &type, sizeof(type));
         Append(payload, &count, sizeof(count));
         Append(payload, &extent, sizeof(extent));
 

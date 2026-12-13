@@ -374,8 +374,9 @@ uint16_t dumphw_entry_count(const aaruformat_context *ctx)
  * @brief Validates a serialized Dump Hardware Tracks block.
  *
  * Checks that the buffer holds a DumpHardwareTracksHeader with the correct identifier, that the payload length in
- * the header matches the buffer, that the payload CRC64 matches, and that the extent count of every entry and its
- * extents fit the payload, leaving no trailing bytes.
+ * the header matches the buffer, that the payload CRC64 matches, and that the drive type, extent count and extents
+ * of every entry fit the payload, leaving no trailing bytes. Drive types are not checked against the known ones, so
+ * images that use types added later still open.
  *
  * @param data Serialized block, header followed by its payload.
  * @param length Length of @p data in bytes.
@@ -401,11 +402,15 @@ int32_t validate_dumphw_tracks_block(const uint8_t *data, size_t length)
 
     for(uint16_t e = 0; e < header.entries; e++)
     {
-        if(remaining < sizeof(uint32_t))
+        // The drive type, then the extent count
+        if(remaining < sizeof(uint8_t) + sizeof(uint32_t))
         {
-            TRACE("Dump hardware tracks entry %u has no room for its extent count", e);
+            TRACE("Dump hardware tracks entry %u has no room for its drive type and extent count", e);
             return AARUF_ERROR_INCORRECT_DATA_SIZE;
         }
+
+        payload += sizeof(uint8_t);
+        remaining -= sizeof(uint8_t);
 
         uint32_t extent_count;
         memcpy(&extent_count, payload, sizeof(uint32_t));

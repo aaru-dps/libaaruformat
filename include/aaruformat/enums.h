@@ -366,4 +366,24 @@ typedef enum
 #pragma clang diagnostic pop
 #endif
 
+/**
+ * \enum FloppyDriveType
+ * \brief Size of the floppy drive a dump hardware entry is, as the Dump Hardware Tracks block records it.
+ *
+ * Floppy drives cannot report what they are, so the user says. Values go by size; once released they are stable,
+ * and new ones are added at the end.
+ */
+typedef enum
+{
+    FloppyDriveTypeUnknown          = 0, ///< Not a floppy drive, or its size is not known.
+    FloppyDriveTypeTwoInch          = 1, ///< 2" drive, as Zenith's Minisport has.
+    FloppyDriveTypeTwoAndHalfInch   = 2, ///< 2.5" drive, as Sharp's pocket computers have.
+    FloppyDriveTypeThreeInch        = 3, ///< 3" drive.
+    FloppyDriveTypeThreeAndQuarter  = 4, ///< 3.25" drive, as Tabor's and Dysan's were.
+    FloppyDriveTypeThreeAndHalf     = 5, ///< 3.5" drive.
+    FloppyDriveTypeFourInch         = 6, ///< 4" drive.
+    FloppyDriveTypeFiveQuarter      = 7, ///< 5.25" drive.
+    FloppyDriveTypeEightInch        = 8  ///< 8" drive.
+} FloppyDriveType;
+
 #endif  // LIBAARUFORMAT_ENUMS_H
