@@ -59,6 +59,8 @@ TL_CHECK(track_info_encoding, offsetof(FloppyTrackInfo, encoding) == 8);
 TL_CHECK(sector_info_size, sizeof(FloppySectorInfo) == 48);
 TL_CHECK(sector_info_id_cylinder, offsetof(FloppySectorInfo, idCylinder) == 28);
 TL_CHECK(sector_info_address_kind, offsetof(FloppySectorInfo, addressKind) == 40);
+TL_CHECK(sector_info_data_on_medium, offsetof(FloppySectorInfo, dataOnMedium) == 42);
+TL_CHECK(sector_data_on_medium, offsetof(TrackLayoutSector, dataOnMedium) == 30);
 
 /* ------------------------------------------------------------------------------------------------------------------ */
 /* In-memory store                                                                                                    */
@@ -906,6 +908,9 @@ static bool tl_valid_sectors(const FloppySectorInfo *sectors, const size_t count
         }
         else if((uint64_t)sector->offset + sector->length > length)
             return false;
+
+        // Part of the data on the medium, never more than there is of it
+        if(sector->dataOnMedium > sector->length) return false;
     }
 
     return true;
@@ -1049,6 +1054,7 @@ static int32_t tl_write_track(aaruformat_context *ctx, const FloppyTrackInfo *in
             record->idSizeCode    = sector->idSizeCode;
             record->idFormat      = sector->idFormat;
             record->encoding      = sector->encoding;
+            record->dataOnMedium  = sector->dataOnMedium;
         }
 
         entry->info.encoding     = info->encoding;
@@ -1197,6 +1203,7 @@ static int32_t tl_write_sector(aaruformat_context *ctx, const uint32_t head, con
         record->encoding      = sector.encoding;
         record->bitOffset     = sector.bitOffset;
         record->dataBitOffset = sector.dataBitOffset;
+        record->dataOnMedium  = sector.dataOnMedium;
 
         ctx->dirty_track_layout = true;
         return AARUF_STATUS_OK;
@@ -1261,6 +1268,7 @@ static int32_t tl_write_sector(aaruformat_context *ctx, const uint32_t head, con
     record->idSizeCode    = sector.idSizeCode;
     record->idFormat      = sector.idFormat;
     record->encoding      = sector.encoding;
+    record->dataOnMedium  = sector.dataOnMedium;
 
     entry->info.sectorCount = (uint16_t)(count + 1);
     entry->info.flags &= (uint16_t)~(kFloppyTrackUnformatted | kFloppyTrackMapped);
@@ -1576,6 +1584,7 @@ static int32_t tl_sector_info(aaruformat_context *ctx, const TrackLayoutTrackEnt
     info->idHead        = record->idHead;
     info->idSizeCode    = record->idSizeCode;
     info->idFormat      = record->idFormat;
+    info->dataOnMedium  = record->dataOnMedium;
     info->status        = SectorStatusNotDumped;
 
     if(record->ddtIndex == UINT64_MAX)

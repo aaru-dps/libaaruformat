@@ -177,6 +177,8 @@ TEST_F(TrackLayoutFixture, StructureSizes)
     EXPECT_EQ(offsetof(FloppySectorInfo, idCylinder), 28u);
     EXPECT_EQ(offsetof(FloppySectorInfo, status), 39u);
     EXPECT_EQ(offsetof(FloppySectorInfo, addressKind), 40u);
+    EXPECT_EQ(offsetof(FloppySectorInfo, dataOnMedium), 42u);
+    EXPECT_EQ(offsetof(TrackLayoutSector, dataOnMedium), 30u);
 }
 
 /// Every rule of the mapping validation rejects the whole set and keeps the mappings set before.
@@ -1301,6 +1303,38 @@ TEST_F(TrackLayoutFixture, NotDumpedSectorsHaveTheirMappingsSize)
     length = 0;
     EXPECT_EQ(aaruf_read_sector(ctx, 720 + 5, false, nullptr, &length, &status), AARUF_STATUS_SECTOR_NOT_DUMPED);
     EXPECT_EQ(length, 512u) << "a sector of the overflow mapping";
+
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}
+
+/// A data field running past the index keeps how many of its bytes are on the medium; more than its length is refused.
+TEST_F(TrackLayoutFixture, DataOnMedium)
+{
+    const char *kFilename = "test_track_layout_data_on_medium.aif";
+    void       *ctx       = Create(kFilename, DOS_525_DS_DD_9, 720);
+    ASSERT_NE(ctx, nullptr);
+    ASSERT_EQ(aaruf_set_floppy_mappings(ctx, kDos360, 2), AARUF_STATUS_OK);
+
+    const auto            data = Pattern(512, 0x40);
+    const FloppyTrackInfo info = Track(0, 3);
+    FloppySectorInfo sector = Sector(3, 0, 1, 2, kFloppySectorDataWrapsIndex, SectorStatusErrored, 0, 512);
+
+    sector.dataOnMedium = 513;
+    EXPECT_EQ(aaruf_write_floppy_track(ctx, &info, &sector, 1, data.data(), data.size()),
+              AARUF_ERROR_INCORRECT_DATA_SIZE);
+
+    sector.dataOnMedium = 300;
+    ASSERT_EQ(aaruf_write_floppy_track(ctx, &info, &sector, 1, data.data(), data.size()), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+
+    const auto layout = Layout(ctx, 0, 3, nullptr);
+    ASSERT_EQ(layout.size(), 1u);
+    EXPECT_EQ(layout[0].dataOnMedium, 300u);
+    EXPECT_EQ(layout[0].flags & kFloppySectorDataWrapsIndex, kFloppySectorDataWrapsIndex);
 
     EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
     remove(kFilename);

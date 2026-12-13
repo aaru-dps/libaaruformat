@@ -1411,7 +1411,7 @@ typedef struct
     ubyte             idFormat <format=hex>;
     ubyte             reserved0;
     FloppyEncoding    encoding;
-    uint16            reserved1;
+    uint16            dataOnMedium;
 } TrackLayoutSector;
 
 typedef struct

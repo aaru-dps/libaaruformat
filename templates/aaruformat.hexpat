@@ -1416,7 +1416,7 @@ struct TrackLayoutSector
     type::Hex<u8>     idFormat;
     u8                reserved0;
     FloppyEncoding    encoding;
-    u16               reserved1;
+    u16               dataOnMedium;
 };
 
 struct TrackLayoutBlock

@@ -161,7 +161,7 @@ typedef struct TrackLayoutSector
     uint8_t  idFormat;       ///< Extra ID byte of the encoding (Sony GCR format byte, Amiga format byte), else 0.
     uint8_t  reserved0;      ///< Must be 0.
     uint16_t encoding;       ///< FloppyEncoding of the sector; 0 = the track's. Set only on Mixed tracks.
-    uint16_t reserved1;      ///< Must be 0.
+    uint16_t dataOnMedium;   ///< Bytes of the data, from its start, on the medium; 0 = all of them.
 } TrackLayoutSector;
 
 /**
@@ -204,7 +204,9 @@ typedef struct FloppySectorInfo
     uint8_t  idFormat;       ///< Extra ID byte of the encoding, else 0.
     uint8_t  status;         ///< SectorStatus (twin #0's real one, never SectorStatusTwin).
     uint8_t  addressKind;    ///< FloppyAddressKind; output only.
-    uint8_t  reserved[7];    ///< Must be 0.
+    uint8_t  reserved0;      ///< Must be 0.
+    uint16_t dataOnMedium;   ///< Bytes of the data, from its start, on the medium; 0 = all of them.
+    uint8_t  reserved[4];    ///< Must be 0.
 } FloppySectorInfo;
 
 #pragma pack(pop)

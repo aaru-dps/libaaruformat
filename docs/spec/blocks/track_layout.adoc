@@ -181,11 +181,14 @@ typedef struct TrackLayoutSector
     uint8_t  idFormat;       ///< Extra ID byte of the encoding (Apple Sony GCR format byte, Amiga format byte), else 0.
     uint8_t  reserved0;      ///< Reserved, must be 0.
     uint16_t encoding;       ///< Encoding of the sector, 0 = the track's. Used on tracks of encoding Mixed.
-    uint16_t reserved1;      ///< Reserved, must be 0.
+    uint16_t dataOnMedium;   ///< Bytes of the data, from its start, that are on the medium, 0 = all of them.
 } TrackLayoutSector;         // 32 bytes
 
 Fields of the ID or data fields that do not fit these (address and data marks, checksums, Amiga sector labels, Apple II volume numbers, Commodore disk IDs, weak bits) are floppy sector tags of the sector's address.
 An encoding whose ID field has no size code stores in `idSizeCode` the one its size would have, and sets `NoSizeCode`.
+A data field longer than the track runs past the index into the start of the write that formatted the track: its bytes from there on are that start read again, not the sector's.
+`dataOnMedium` gives how many of its bytes, counted from the start of the data, are the sector's own; readers comparing or checking the sector use only those.
+0 means all of them, as for every sector that fits its track.
 
 [cols="1,2,5",options="header"]
 |===
