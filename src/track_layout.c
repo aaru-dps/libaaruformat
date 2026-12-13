@@ -183,11 +183,32 @@ static int32_t tl_validate_context(void *context, const bool writing, aaruformat
     return AARUF_STATUS_OK;
 }
 
+/** Number of cylinders a mapping covers: every physical track of its range, or every other one, double stepped. */
+static uint64_t tl_mapping_cylinders(const TrackLayoutMapping *mapping)
+{
+    const uint64_t span = (uint64_t)mapping->lastCylinder - mapping->firstCylinder;
+
+    return (mapping->flags & kFloppyMappingDoubleStep ? span / 2 : span) + 1;
+}
+
+/** Whether a mapping covers a physical track: in its range, and on its step when double stepped. */
+static bool tl_mapping_covers_track(const TrackLayoutMapping *mapping, const uint16_t track)
+{
+    if(track < mapping->firstCylinder || track > mapping->lastCylinder) return false;
+
+    return !(mapping->flags & kFloppyMappingDoubleStep) || (track - mapping->firstCylinder) % 2 == 0;
+}
+
+/** Cylinder the ID fields of a physical track a mapping covers give: the track, or half of it, double stepped. */
+static uint16_t tl_mapping_id_cylinder(const TrackLayoutMapping *mapping, const uint16_t track)
+{
+    return mapping->flags & kFloppyMappingDoubleStep ? (uint16_t)(track / 2) : track;
+}
+
 /** Number of tracks a mapping covers. */
 static uint64_t tl_mapping_tracks(const TrackLayoutMapping *mapping)
 {
-    return (uint64_t)(mapping->lastCylinder - mapping->firstCylinder + 1) *
-           (uint64_t)(mapping->lastHead - mapping->firstHead + 1);
+    return tl_mapping_cylinders(mapping) * (uint64_t)(mapping->lastHead - mapping->firstHead + 1);
 }
 
 /** Number of addresses a mapping produces. */
@@ -207,13 +228,14 @@ bool track_layout_mapping_address(const TrackLayoutMapping *mapping, const uint1
     // Sector IDs a mapping covers: one per sector, or one per entry of its skew table, gaps included
     const uint32_t ids = skew != NULL ? skew_entries : mapping->sectorsPerTrack;
 
-    if(track < mapping->firstCylinder || track > mapping->lastCylinder) return false;
+    if(!tl_mapping_covers_track(mapping, track)) return false;
     if(head < mapping->firstHead || head > mapping->lastHead) return false;
     if(id_sector < mapping->firstSectorId || (uint32_t)id_sector - mapping->firstSectorId >= ids) return false;
 
-    const uint64_t cylinders = (uint64_t)mapping->lastCylinder - mapping->firstCylinder + 1;
+    const uint64_t step      = mapping->flags & kFloppyMappingDoubleStep ? 2 : 1;
+    const uint64_t cylinders = tl_mapping_cylinders(mapping);
     const uint64_t heads     = (uint64_t)mapping->lastHead - mapping->firstHead + 1;
-    const uint64_t cylinder  = track - mapping->firstCylinder;
+    const uint64_t cylinder  = (track - mapping->firstCylinder) / step;
     const uint64_t side      = head - mapping->firstHead;
     uint64_t       ordinal;
 
@@ -250,7 +272,8 @@ bool track_layout_mapping_location(const TrackLayoutMapping *mapping, const uint
 {
     if(address < mapping->firstLba || address >= mapping->firstLba + tl_mapping_sectors(mapping)) return false;
 
-    const uint64_t cylinders = (uint64_t)mapping->lastCylinder - mapping->firstCylinder + 1;
+    const uint64_t step      = mapping->flags & kFloppyMappingDoubleStep ? 2 : 1;
+    const uint64_t cylinders = tl_mapping_cylinders(mapping);
     const uint64_t heads     = (uint64_t)mapping->lastHead - mapping->firstHead + 1;
     const uint64_t relative  = address - mapping->firstLba;
     const uint64_t ordinal   = relative / mapping->sectorsPerTrack;
@@ -274,7 +297,7 @@ bool track_layout_mapping_location(const TrackLayoutMapping *mapping, const uint
     }
 
     *head      = (uint32_t)(mapping->firstHead + side);
-    *track     = (uint16_t)(mapping->firstCylinder + cylinder);
+    *track     = (uint16_t)(mapping->firstCylinder + cylinder * step);
     // With a skew table, the sector ID is the one whose position this is
     const uint32_t position = (uint32_t)(relative % mapping->sectorsPerTrack);
     uint32_t       index    = position;
@@ -378,7 +401,12 @@ static bool tl_mapping_well_formed(const TrackLayoutMapping *mapping)
     if(mapping->order > kFloppyTrackOrderSidesSerpentine) return false;
     if(mapping->sizeCode > 7) return false;
 
-    if(mapping->flags & ~(kFloppyMappingAnyIdCylinder | kFloppyMappingAnyIdHead)) return false;
+    if(mapping->flags & ~(kFloppyMappingAnyIdCylinder | kFloppyMappingAnyIdHead | kFloppyMappingDoubleStep))
+        return false;
+
+    // Double stepped, the last track is on the step of the first
+    if(mapping->flags & kFloppyMappingDoubleStep && (mapping->lastCylinder - mapping->firstCylinder) % 2 != 0)
+        return false;
 
     for(int i = 0; i < 5; i++)
         if(mapping->reserved[i] != 0) return false;
@@ -394,6 +422,19 @@ static bool tl_ranges_overlap(const uint32_t first_a, const uint32_t last_a, con
                               const uint32_t last_b)
 {
     return first_a <= last_b && first_b <= last_a;
+}
+
+/** True if two mappings cover a physical track in common: double stepped ones cover every other track only. */
+static bool tl_tracks_overlap(const TrackLayoutMapping *a, const TrackLayoutMapping *b)
+{
+    const uint32_t first = a->firstCylinder > b->firstCylinder ? a->firstCylinder : b->firstCylinder;
+    const uint32_t last  = a->lastCylinder < b->lastCylinder ? a->lastCylinder : b->lastCylinder;
+
+    // Two tracks of the common range are enough to find one each covers, whatever their steps
+    for(uint32_t track = first; track <= last && track <= first + 1; track++)
+        if(tl_mapping_covers_track(a, (uint16_t)track) && tl_mapping_covers_track(b, (uint16_t)track)) return true;
+
+    return false;
 }
 
 /**
@@ -435,7 +476,7 @@ static bool tl_validate_mappings(const TrackLayoutMapping *mappings, const size_
             const uint32_t ids_a = a->skewTable != 0 ? skew_entries[a->skewTable - 1] : a->sectorsPerTrack;
             const uint32_t ids_b = b->skewTable != 0 ? skew_entries[b->skewTable - 1] : b->sectorsPerTrack;
 
-            if(tl_ranges_overlap(a->firstCylinder, a->lastCylinder, b->firstCylinder, b->lastCylinder) &&
+            if(tl_tracks_overlap(a, b) &&
                tl_ranges_overlap(a->firstHead, a->lastHead, b->firstHead, b->lastHead) &&
                tl_ranges_overlap(a->firstSectorId, (uint32_t)a->firstSectorId + ids_a - 1, b->firstSectorId,
                                  (uint32_t)b->firstSectorId + ids_b - 1))
@@ -772,7 +813,9 @@ static bool tl_canonical_address(const aaruformat_context *ctx, const uint32_t h
         uint64_t                  relative;
 
         // The ID's cylinder and head must be the physical ones, unless the mapping does not check them
-        if(!(mapping->flags & kFloppyMappingAnyIdCylinder) && sector->idCylinder != track) continue;
+        if(!(mapping->flags & kFloppyMappingAnyIdCylinder) &&
+           sector->idCylinder != tl_mapping_id_cylinder(mapping, track))
+            continue;
         if(!(mapping->flags & kFloppyMappingAnyIdHead) && sector->idHead != head) continue;
 
         uint16_t        entries;
@@ -1529,7 +1572,7 @@ void track_layout_note_lba_write(aaruformat_context *ctx, const uint64_t sector_
         TrackLayoutSector *record = &entry->sectors[position];
         memset(record, 0, sizeof(TrackLayoutSector));
         record->ddtIndex   = index;
-        record->idCylinder = track;
+        record->idCylinder = tl_mapping_id_cylinder(mapping, track);
         record->idHead     = (uint8_t)head;
         record->idSector   = id_sector;
         record->idSizeCode = mapping->sizeCode;

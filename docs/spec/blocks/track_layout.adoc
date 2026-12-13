@@ -21,7 +21,7 @@ Every physical sector with a data field has an address in the user data deduplic
 . A sector with no data field (`NoDataField`) has no address.
 . A sector with no ID field (`NoIdField`) has the next loose overflow address (rule 5).
 . A sector of subtrack 0 whose ID sector number a mapping covers for that track and head, and whose ID cylinder and head are the physical track and head, has the address the mapping gives it.
-The mapping's flags can say that the ID cylinder or the ID head is not checked.
+The mapping's flags can say that the ID cylinder or the ID head is not checked, or that the disk was double stepped, its ID cylinder then being half the physical track.
 . A sector whose address by rule 3 already belongs to an earlier sector of the same track is a twin of it: the next instance of that address in the twin sector table, in physical order.
 Twin #0 is the first sector in physical order, the one a controller finds first.
 . Any other sector has the next loose overflow address: the overflow area of the deduplication table holds the addresses the overflow mappings give, then loose addresses in the order they were given.
@@ -33,12 +33,13 @@ A sector with status `NotDumped` and no data exists on the medium but was not im
 A mapping gives the sectors of a range of tracks and heads fixed addresses, in the user sectors or in the overflow area:
 
 [source,c]
-ordinal = order == Interleaved     ? (track - firstCylinder) * heads + (head - firstHead)
-        : order == SidesSequential ? (head - firstHead) * cylinders + (track - firstCylinder)
-        : /* SidesSerpentine */      as SidesSequential, but odd heads count from lastCylinder down
-address = firstLba + ordinal * sectorsPerTrack + position(idSector - firstSectorId)
+cylinder = (track - firstCylinder) / step
+ordinal  = order == Interleaved     ? cylinder * heads + (head - firstHead)
+         : order == SidesSequential ? (head - firstHead) * cylinders + cylinder
+         : /* SidesSerpentine */      as SidesSequential, but odd heads count from the last cylinder down
+address  = firstLba + ordinal * sectorsPerTrack + position(idSector - firstSectorId)
 
-where `cylinders` is `lastCylinder - firstCylinder + 1` and `heads` is `lastHead - firstHead + 1`.
+where `step` is 2 for a double stepped mapping and 1 for any other, `cylinders` is `(lastCylinder - firstCylinder) / step + 1` and `heads` is `lastHead - firstHead + 1`.
 `position(n)` is `n`, or entry `n` of the mapping's sector skew table: soft-interleaved formats, as Apple II DOS 3.3 and ProDOS or CP/M, number the sectors of a track in an order that is not their IDs', and their addresses follow that order.
 A mapping covers the sector IDs `firstSectorId` to `firstSectorId + sectorsPerTrack - 1`, or, with a skew table, the IDs of the table's entries that are not holes.
 
@@ -50,6 +51,7 @@ A mapping's flags say which ID fields it does not check:
 | Value | Name | Meaning
 | `0x01` | `AnyIdCylinder` | The ID cylinder of the sectors is not checked.
 | `0x02` | `AnyIdHead` | The ID head of the sectors is not checked.
+| `0x04` | `DoubleStep` | The disk was recorded on every other track, as a 40-track disk read in an 80-track drive: the mapping covers the tracks `firstCylinder`, `firstCylinder + 2`… up to `lastCylinder`, which must be on that step, and their ID cylinder is half the physical track. The tracks in between are not covered.
 |===
 In the `User` region the address is the sector address.
 In the `Overflow` region it is relative to the overflow area: the sector address is the number of user sectors plus the address.
@@ -59,8 +61,8 @@ Several mappings describe zoned formats (Apple 400K and 800K, Commodore 1541), d
 A set of mappings is valid only if:
 
 * it has at most 255 mappings;
-* every mapping is well formed: `firstCylinder` ≤ `lastCylinder`, `firstHead` ≤ `lastHead`, `sectorsPerTrack` and `sectorSize` not 0, `firstSectorId + sectorsPerTrack - 1` ≤ 65535, a known region and order, `sizeCode` ≤ 7, known flags, reserved bytes 0, and addresses that fit in 64 bits;
-* no track, head and sector ID is spanned by two mappings, whatever their regions: a mapping with a skew table spans the IDs of all its entries;
+* every mapping is well formed: `firstCylinder` ≤ `lastCylinder`, `lastCylinder - firstCylinder` even if double stepped, `firstHead` ≤ `lastHead`, `sectorsPerTrack` and `sectorSize` not 0, `firstSectorId + sectorsPerTrack - 1` ≤ 65535, a known region and order, `sizeCode` ≤ 7, known flags, reserved bytes 0, and addresses that fit in 64 bits;
+* no track, head and sector ID is spanned by two mappings, whatever their regions: a mapping with a skew table spans the IDs of all its entries, and a double stepped one only every other track;
 * within each region, the addresses form one run from 0, without gaps or overlaps;
 * a mapping that names a skew table names one that exists, with as many positions as the mapping has sectors per track, and the ID of its last entry is at most 65535.
 

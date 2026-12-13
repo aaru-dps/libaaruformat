@@ -1330,7 +1330,8 @@ enum <ubyte> FloppyTrackOrder
 // Positions 0xFFFF of a sector skew table are holes: sector IDs the format does not have
 typedef enum <ubyte> {
     FloppyMappingAnyIdCylinder = 0x01,
-    FloppyMappingAnyIdHead     = 0x02
+    FloppyMappingAnyIdHead     = 0x02,
+    FloppyMappingDoubleStep    = 0x04
 } FloppyMappingFlags <edit=flags>;
 
 typedef enum <ushort> {

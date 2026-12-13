@@ -1332,7 +1332,8 @@ bitfield FloppyMappingFlags
 {
     anyIdCylinder : 1;
     anyIdHead     : 1;
-    reserved      : 6;
+    doubleStep    : 1;
+    reserved      : 5;
 };
 
 bitfield FloppyTrackFlags

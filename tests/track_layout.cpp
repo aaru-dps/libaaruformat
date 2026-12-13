@@ -1135,7 +1135,7 @@ TEST_F(TrackLayoutFixture, MappingFlagsSkipIdChecks)
     const char *kFilename = "test_track_layout_flags.aif";
 
     TrackLayoutMapping mapping = Mapping(0, kFloppyMappingRegionUser, 0, 39, 0, 1, 9, 1);
-    mapping.flags              = 0x04;
+    mapping.flags              = 0x08;
 
     void *ctx = Create(kFilename, DOS_525_DS_DD_9, 720);
     ASSERT_NE(ctx, nullptr);
@@ -1335,6 +1335,74 @@ TEST_F(TrackLayoutFixture, DataOnMedium)
     ASSERT_EQ(layout.size(), 1u);
     EXPECT_EQ(layout[0].dataOnMedium, 300u);
     EXPECT_EQ(layout[0].flags & kFloppySectorDataWrapsIndex, kFloppySectorDataWrapsIndex);
+
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}
+
+/// A 40-track disk read in an 80-track drive: a double stepped mapping covers every other physical track, whose IDs
+/// give half of it as their cylinder, and leaves the tracks in between to other mappings.
+TEST_F(TrackLayoutFixture, DoubleStepMapping)
+{
+    const char *kFilename = "test_track_layout_double_step.aif";
+
+    TrackLayoutMapping mapping = Mapping(0, kFloppyMappingRegionUser, 0, 79, 0, 0, 9, 1);
+    mapping.flags              = kFloppyMappingDoubleStep;
+
+    void *ctx = Create(kFilename, DOS_525_SS_DD_9, 360, 360);
+    ASSERT_NE(ctx, nullptr);
+    EXPECT_EQ(aaruf_set_floppy_mappings(ctx, &mapping, 1), AARUF_ERROR_INVALID_FLOPPY_MAPPING)
+        << "last track off the step";
+
+    // The tracks in between, double stepped too, can be mapped elsewhere
+    const TrackLayoutMapping mappings[2] = {Mapping(0, kFloppyMappingRegionUser, 0, 78, 0, 0, 9, 1),
+                                            Mapping(0, kFloppyMappingRegionOverflow, 1, 79, 0, 0, 9, 1)};
+    TrackLayoutMapping       stepped[2]  = {mappings[0], mappings[1]};
+    stepped[0].flags                     = kFloppyMappingDoubleStep;
+    stepped[1].flags                     = kFloppyMappingDoubleStep;
+    EXPECT_EQ(aaruf_set_floppy_mappings(ctx, mappings, 2), AARUF_ERROR_INVALID_FLOPPY_MAPPING)
+        << "without the flag both cover tracks 1 to 78";
+    ASSERT_EQ(aaruf_set_floppy_mappings(ctx, stepped, 2), AARUF_STATUS_OK);
+
+    // Physical track 4 holds cylinder 2
+    std::vector<FloppySectorInfo> sectors;
+    std::vector<uint8_t>          data;
+    for(uint16_t id = 1; id <= 9; id++)
+    {
+        const auto bytes = Pattern(512, static_cast<uint8_t>(id));
+        sectors.push_back(Sector(2, 0, id, 2, 0, SectorStatusDumped, static_cast<uint32_t>(data.size()), 512));
+        data.insert(data.end(), bytes.begin(), bytes.end());
+    }
+    const FloppyTrackInfo info = Track(0, 4);
+    ASSERT_EQ(aaruf_write_floppy_track(ctx, &info, sectors.data(), sectors.size(), data.data(), data.size()),
+              AARUF_STATUS_OK);
+
+    // Written by address, cylinder 7 goes to physical track 14 with its ID saying 7
+    const auto by_address = Pattern(512, 0x77);
+    ASSERT_EQ(aaruf_write_sector(ctx, 7 * 9, false, by_address.data(), SectorStatusDumped, 512), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+    EXPECT_EQ(aaruf_verify_image(ctx), AARUF_STATUS_OK);
+
+    auto layout = Layout(ctx, 0, 4, nullptr);
+    ASSERT_EQ(layout.size(), 9u);
+    for(uint16_t id = 1; id <= 9; id++)
+    {
+        EXPECT_EQ(layout[id - 1].addressKind, kFloppyAddressUser) << id;
+        EXPECT_EQ(layout[id - 1].sectorAddress, 2u * 9u + id - 1u) << id;
+    }
+
+    layout = Layout(ctx, 0, 14, nullptr);
+    ASSERT_EQ(layout.size(), 1u);
+    EXPECT_EQ(layout[0].idCylinder, 7u);
+    EXPECT_EQ(layout[0].sectorAddress, 7u * 9u);
+
+    uint8_t status = 0;
+    int32_t res    = 0;
+    EXPECT_EQ(ReadSector(ctx, 2 * 9 + 4, &status, &res), Pattern(512, 5));
+    EXPECT_EQ(ReadSector(ctx, 7 * 9, &status, &res), by_address);
 
     EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
     remove(kFilename);

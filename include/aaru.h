@@ -1189,7 +1189,8 @@ typedef enum
 {
     kFloppyMappingNone          = 0x00,  ///< ID cylinder and head must be the physical ones
     kFloppyMappingAnyIdCylinder = 0x01,  ///< The ID cylinder is not checked
-    kFloppyMappingAnyIdHead     = 0x02   ///< The ID head is not checked
+    kFloppyMappingAnyIdHead     = 0x02,  ///< The ID head is not checked
+    kFloppyMappingDoubleStep    = 0x04   ///< Every other physical track, from the first; ID cylinder = track / 2
 } FloppyMappingFlags;
 
 /** \enum FloppyAddressKind
