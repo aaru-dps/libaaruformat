@@ -798,7 +798,6 @@ enum BlockType : u32
     FluxDataBlock                = 0x58554C46,
     DataStreamPayloadBlock       = 0x4C505344,
     BitstreamDataBlock           = 0x53544942,
-    TrackLayoutBlock             = 0x594C4B54,
     JsonMetadataBlock            = 0x444D534A,
     ErasureCodingMapBlock        = 0x424D4345
 };
