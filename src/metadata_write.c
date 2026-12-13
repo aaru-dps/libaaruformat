@@ -308,6 +308,63 @@ AARU_EXPORT int32_t AARU_CALL aaruf_set_media_sequence(void *context, const int3
 }
 
 /**
+ * @brief Changes the media type of an image open for writing.
+ *
+ * The media type is given to aaruf_create(), before anything is written, but is not always known then: a floppy disk
+ * dumped as flux is known by the sectors decoded from it, after it has been dumped. This sets the type the header is
+ * written with when the image is closed, and the one aaruf_get_image_info() reports.
+ *
+ * @param context Pointer to the aaruformat context (must be a valid, write-enabled image context).
+ * @param media_type Media type, as aaruf_create() takes it.
+ *
+ * @return Returns one of the following status codes:
+ * @retval AARUF_STATUS_OK (0) The media type was changed.
+ * @retval AARUF_ERROR_NOT_AARUFORMAT (-1) The context is NULL or not an AaruFormat context.
+ * @retval AARUF_READ_ONLY (-22) The image is not open for writing.
+ *
+ * @warning The header is only written to the image file during aaruf_close().
+ */
+AARU_EXPORT int32_t AARU_CALL aaruf_set_media_type(void *context, const uint32_t media_type)
+{
+    TRACE("Entering aaruf_set_media_type(%p, %u)", context, media_type);
+
+    // Check context is correct AaruFormat context
+    if(context == NULL)
+    {
+        FATAL("Invalid context");
+
+        TRACE("Exiting aaruf_set_media_type() = AARUF_ERROR_NOT_AARUFORMAT");
+        return AARUF_ERROR_NOT_AARUFORMAT;
+    }
+
+    aaruformat_context *ctx = context;
+
+    // Not a libaaruformat context
+    if(ctx->magic != AARU_MAGIC)
+    {
+        FATAL("Invalid context");
+
+        TRACE("Exiting aaruf_set_media_type() = AARUF_ERROR_NOT_AARUFORMAT");
+        return AARUF_ERROR_NOT_AARUFORMAT;
+    }
+
+    // Check we are writing
+    if(!ctx->is_writing)
+    {
+        FATAL("Trying to write a read-only image");
+
+        TRACE("Exiting aaruf_set_media_type() = AARUF_READ_ONLY");
+        return AARUF_READ_ONLY;
+    }
+
+    ctx->header.mediaType     = media_type;
+    ctx->image_info.MediaType = media_type;
+
+    TRACE("Exiting aaruf_set_media_type() = AARUF_STATUS_OK");
+    return AARUF_STATUS_OK;
+}
+
+/**
  * @brief Sets the creator (person/operator) information for the image.
  *
  * Records the name of the person or operator who created the AaruFormat image. This
