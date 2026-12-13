@@ -678,6 +678,10 @@ AARU_EXPORT void *AARU_CALL aaruf_open(const char *filepath, const bool resume_m
                 process_dumphw_block(ctx, entry);
 
                 break;
+            case DumpHardwareTracksBlock:
+                process_dumphw_tracks_block(ctx, entry);
+
+                break;
             case ChecksumBlock:
                 process_checksum_block(ctx, entry);
 
@@ -786,6 +790,23 @@ AARU_EXPORT void *AARU_CALL aaruf_open(const char *filepath, const bool resume_m
     if(has_twin_table && !ctx->no_user_data_ddt) process_twin_sector_table(ctx, &twin_table_entry);
 
     if(has_track_layout && !ctx->no_user_data_ddt) process_track_layout(ctx, &track_layout_entry);
+
+    // The dump hardware tracks block describes the dump hardware entries one by one, so it is only kept while its
+    // entries match them. Checked here as the index may list both blocks in any order.
+    if(ctx->dumphw_tracks_block != NULL)
+    {
+        DumpHardwareTracksHeader dumphw_tracks_header;
+        memcpy(&dumphw_tracks_header, ctx->dumphw_tracks_block, sizeof(DumpHardwareTracksHeader));
+
+        if(dumphw_tracks_header.entries != dumphw_entry_count(ctx))
+        {
+            TRACE("Dump hardware tracks block has %u entries but the dump hardware block has %u, ignoring it",
+                  dumphw_tracks_header.entries, dumphw_entry_count(ctx));
+            free(ctx->dumphw_tracks_block);
+            ctx->dumphw_tracks_block        = NULL;
+            ctx->dumphw_tracks_block_length = 0;
+        }
+    }
 
     if(ctx->geometry_block.identifier != GeometryBlock && ctx->image_info.MetadataMediaType == BlockMedia)
     {

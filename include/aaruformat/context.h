@@ -309,6 +309,8 @@ typedef struct aaruformat_context
     uint8_t                            *json_block;           ///< JSON metadata block payload (UTF-8).
     uint8_t                            *dpm_block;            ///< Data Position Measurement block, header included.
     size_t                              dpm_block_length;     ///< Length of dpm_block in bytes, 0 if not present.
+    uint8_t *dumphw_tracks_block;         ///< Dump hardware tracks block (DMPT), header included, or NULL.
+    size_t   dumphw_tracks_block_length;  ///< Length of dumphw_tracks_block in bytes, 0 if not present.
     uint64_t dpm_damaged_offset;  ///< Offset of a DPM block that failed to load, to recover it with erasure coding, or 0.
     uint8_t                            *creator;              ///< Who (person) created the image?
     uint8_t                            *media_title;          ///< Title of the media represented by the image
@@ -442,6 +444,7 @@ typedef struct aaruformat_context
     bool dirty_geometry_block;                 ///< True if geometry block should be written during close
     bool dirty_metadata_block;                 ///< True if metadata block should be written during close
     bool dirty_dumphw_block;                   ///< True if dump hardware block should be written during close
+    bool dirty_dumphw_tracks_block;            ///< True if dump hardware tracks block should be written or removed
     bool dirty_cicm_block;                     ///< True if CICM metadata block should be written during close
     bool dirty_json_block;                     ///< True if JSON metadata block should be written during close
     bool dirty_dpm_block;                      ///< True if DPM block should be written or removed during close

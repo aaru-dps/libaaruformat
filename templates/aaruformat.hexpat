@@ -789,6 +789,7 @@ enum BlockType : u32
     SnapshotBlock                = 0x50414E53,
     ParentBlock                  = 0x50524E54,
     DumpHardwareBlock            = 0x2A504D44,
+    DumpHardwareTracksBlock      = 0x54504D44,
     TapePartitionBlock           = 0x54425054,
     TapeFileBlock                = 0x454C4654,
     TwinSectorTable              = 0x42545754,
@@ -1113,6 +1114,31 @@ struct DumpHardwareHeader
     type::Size<u32>   length;
     type::Hex<u64>    crc64;
     DumpHardwareEntry dumpHardware[entries];
+};
+
+struct DumpTrackExtent
+{
+    u32 startHead;
+    u32 endHead;
+    u16 startCylinder;
+    u16 endCylinder;
+    u8  startSubtrack;
+    u8  endSubtrack;
+};
+
+struct DumpHardwareTracksEntry
+{
+    u32             extentCount;
+    DumpTrackExtent extents[extentCount];
+};
+
+struct DumpHardwareTracksHeader
+{
+    BlockType               identifier;
+    u16                     entries;
+    type::Size<u32>         length;
+    type::Hex<u64>          crc64;
+    DumpHardwareTracksEntry dumpHardwareTracks[entries];
 };
 
 struct ChecksumEntry
@@ -1579,6 +1605,7 @@ struct IndexEntry
         (BlockType::JsonMetadataBlock):            JsonMetadataBlock       *metadata            : u64 [[inline]];
         (BlockType::ChecksumBlock):                ChecksumHeader          *checksums           : u64 [[inline]];
         (BlockType::DumpHardwareBlock):            DumpHardwareHeader      *dumpHardware        : u64 [[inline]];
+        (BlockType::DumpHardwareTracksBlock):      DumpHardwareTracksHeader *dumpHardwareTracks : u64 [[inline]];
         (BlockType::TapeFileBlock):                TapeFileHeader          *tapeFiles           : u64 [[inline]];
         (BlockType::TapePartitionBlock):           TapePartitionHeader     *tapePartitions      : u64 [[inline]];
         (BlockType::DataPositionMeasurementBlock): DpmHeader               *dpm                 : u64 [[inline]];

@@ -187,6 +187,9 @@ AARU_EXPORT int AARU_CALL aaruf_close(void *context)
     free(ctx->dpm_block);
     ctx->dpm_block        = NULL;
     ctx->dpm_block_length = 0;
+    free(ctx->dumphw_tracks_block);
+    ctx->dumphw_tracks_block        = NULL;
+    ctx->dumphw_tracks_block_length = 0;
 
     if(ctx->dump_hardware_entries_with_data != NULL)
     {

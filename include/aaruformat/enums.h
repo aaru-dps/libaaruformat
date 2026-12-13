@@ -200,7 +200,8 @@ typedef enum
     ErasureCodingMapBlock = 0x424D4345,  ///< Block containing erasure coding stripe map and recovery metadata.
     TwinSectorTable       = 0x42545754,  ///< Block listing twin sectors (several physical sectors sharing one address).
     TrackLayoutBlock      = 0x594C4B54,  ///< Block listing the physical layout of floppy tracks.
-    BitstreamDataBlock    = 0x53544942   ///< Block listing the bitstreams of the tracks.
+    BitstreamDataBlock      = 0x53544942,  ///< Block listing the bitstreams of the tracks.
+    DumpHardwareTracksBlock = 0x54504D44   ///< Block listing the physical tracks read by each dump hardware entry.
 } BlockType;
 
 /**

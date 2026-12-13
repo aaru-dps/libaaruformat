@@ -18,6 +18,7 @@
 
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "aaruformat.h"
 #include "internal.h"
@@ -694,4 +695,262 @@ free_copy_and_error:
     free_dump_hardware_entries(copy, header.entries);
     TRACE("Exiting aaruf_set_dumphw() = AARUF_ERROR_NOT_ENOUGH_MEMORY");
     return AARUF_ERROR_NOT_ENOUGH_MEMORY;
+}
+
+/**
+ * @brief Retrieves the dump hardware tracks block, listing the physical tracks each dump hardware entry read.
+ *
+ * Copies the complete Dump Hardware Tracks block ('DMPT'), a DumpHardwareTracksHeader followed by its payload, to
+ * @p buffer. The block is the companion of the Dump Hardware block for images whose contents are physical tracks
+ * (flux captures, bitstreams): entry i lists, as DumpTrackExtent ranges of heads, cylinders and subtracks, the tracks
+ * read by entry i of the Dump Hardware block returned by aaruf_get_dumphw().
+ *
+ * **Buffer layout:**
+ * - Offset 0: DumpHardwareTracksHeader (identifier, entries, payload length, CRC64 of the payload)
+ * - For each entry: uint32_t extent count, followed by that many DumpTrackExtent (14 bytes each)
+ *
+ * **Size query protocol:**
+ * When @p buffer is NULL or @p length is smaller than the block, @p length is set to the required size and
+ * AARUF_ERROR_BUFFER_TOO_SMALL is returned, so the caller can allocate the buffer and call again.
+ *
+ * Works on images opened for reading and on images being created or resumed. An image being written returns the
+ * block last given to aaruf_set_dumphw_tracks(), even if its entries no longer match the Dump Hardware block, in
+ * which case it will not be written on close.
+ *
+ * @param context Pointer to the aaruformat context.
+ * @param buffer Buffer that receives the block, may be NULL to query the size.
+ * @param length On input the size of @p buffer in bytes, on output the size of the block.
+ *
+ * @return Returns one of the following status codes:
+ * @retval AARUF_STATUS_OK The block was copied to @p buffer and @p length holds its size.
+ * @retval AARUF_ERROR_NOT_AARUFORMAT The context is NULL or not an aaruformat context.
+ * @retval AARUF_ERROR_INCORRECT_DATA_SIZE @p length is NULL.
+ * @retval AARUF_ERROR_CANNOT_READ_BLOCK The image has no dump hardware tracks block.
+ * @retval AARUF_ERROR_BUFFER_TOO_SMALL @p buffer is NULL or smaller than the block; @p length holds the
+ *         required size.
+ *
+ * @see DumpHardwareTracksHeader for the block header structure definition.
+ * @see DumpTrackExtent for the track range structure definition.
+ * @see aaruf_set_dumphw_tracks() for setting the block.
+ * @see aaruf_get_dumphw() for the Dump Hardware block it describes.
+ */
+AARU_EXPORT int32_t AARU_CALL aaruf_get_dumphw_tracks(void *context, uint8_t *buffer, size_t *length)
+{
+    size_t length_value = 0;
+    if(length != NULL) length_value = *length;
+
+    TRACE("Entering aaruf_get_dumphw_tracks(%p, %p, %zu)", context, buffer, length_value);
+
+    if(context == NULL)
+    {
+        FATAL("Invalid context");
+
+        TRACE("Exiting aaruf_get_dumphw_tracks() = AARUF_ERROR_NOT_AARUFORMAT");
+        return AARUF_ERROR_NOT_AARUFORMAT;
+    }
+
+    if(length == NULL)
+    {
+        FATAL("Invalid length pointer");
+
+        TRACE("Exiting aaruf_get_dumphw_tracks() = AARUF_ERROR_INCORRECT_DATA_SIZE");
+        return AARUF_ERROR_INCORRECT_DATA_SIZE;
+    }
+
+    const aaruformat_context *ctx = context;
+
+    // Not a libaaruformat context
+    if(ctx->magic != AARU_MAGIC)
+    {
+        FATAL("Invalid context");
+
+        TRACE("Exiting aaruf_get_dumphw_tracks() = AARUF_ERROR_NOT_AARUFORMAT");
+        return AARUF_ERROR_NOT_AARUFORMAT;
+    }
+
+    if(ctx->dumphw_tracks_block == NULL || ctx->dumphw_tracks_block_length < sizeof(DumpHardwareTracksHeader))
+    {
+        FATAL("No dump hardware tracks information present");
+
+        TRACE("Exiting aaruf_get_dumphw_tracks() = AARUF_ERROR_CANNOT_READ_BLOCK");
+        return AARUF_ERROR_CANNOT_READ_BLOCK;
+    }
+
+    if(buffer == NULL || *length < ctx->dumphw_tracks_block_length)
+    {
+        TRACE("Buffer too small for dump hardware tracks block, required %zu bytes", ctx->dumphw_tracks_block_length);
+        *length = ctx->dumphw_tracks_block_length;
+
+        TRACE("Exiting aaruf_get_dumphw_tracks() = AARUF_ERROR_BUFFER_TOO_SMALL");
+        return AARUF_ERROR_BUFFER_TOO_SMALL;
+    }
+
+    memcpy(buffer, ctx->dumphw_tracks_block, ctx->dumphw_tracks_block_length);
+    *length = ctx->dumphw_tracks_block_length;
+
+    TRACE("Exiting aaruf_get_dumphw_tracks() = AARUF_STATUS_OK");
+    return AARUF_STATUS_OK;
+}
+
+/**
+ * @brief Sets the dump hardware tracks block, listing the physical tracks each dump hardware entry read.
+ *
+ * Takes a complete, serialized Dump Hardware Tracks block ('DMPT'): a DumpHardwareTracksHeader followed, for each of
+ * its entries, by a uint32_t extent count and that many DumpTrackExtent. Entry i describes entry i of the Dump
+ * Hardware block set with aaruf_set_dumphw(); an entry with no extents is allowed.
+ *
+ * **Validation performed:**
+ * 1. Context validation (non-NULL, correct magic, write mode)
+ * 2. Data buffer validation (non-NULL, non-zero length, at least a header)
+ * 3. Block identifier validation (must be DumpHardwareTracksBlock)
+ * 4. Length consistency (buffer length must equal sizeof(DumpHardwareTracksHeader) + header.length)
+ * 5. CRC64 integrity verification (CRC64-ECMA of the payload must match header.crc64)
+ * 6. Every entry's extent count and extents fit the payload, with no trailing bytes
+ *
+ * The block is kept in the context, replacing any earlier one, and written when the image is closed, but only if
+ * its entries then equal the entries of the Dump Hardware block; otherwise it is stale and skipped. A later call to
+ * aaruf_set_dumphw() with a different number of entries therefore drops it unless this function is called again.
+ *
+ * @param context Pointer to the aaruformat context, opened for writing.
+ * @param data Serialized block, header followed by its payload. The caller keeps its ownership.
+ * @param length Length of @p data in bytes.
+ *
+ * @return Returns one of the following status codes:
+ * @retval AARUF_STATUS_OK The block was validated and stored.
+ * @retval AARUF_ERROR_NOT_AARUFORMAT The context is NULL or not an aaruformat context.
+ * @retval AARUF_READ_ONLY The context is not opened for writing.
+ * @retval AARUF_ERROR_CANNOT_READ_BLOCK The block identifier is not DumpHardwareTracksBlock.
+ * @retval AARUF_ERROR_INCORRECT_DATA_SIZE @p data is NULL, @p length is 0, the length does not match the
+ *         header, or the extents do not fit the payload.
+ * @retval AARUF_ERROR_INVALID_BLOCK_CRC The CRC64 of the payload does not match the header.
+ * @retval AARUF_ERROR_NOT_ENOUGH_MEMORY The copy of the block could not be allocated.
+ *
+ * @warning The block is only written to the image file during aaruf_close().
+ *
+ * @see DumpHardwareTracksHeader for the block header structure definition.
+ * @see DumpTrackExtent for the track range structure definition.
+ * @see aaruf_get_dumphw_tracks() for retrieving the block.
+ * @see aaruf_clear_dumphw_tracks() for removing it.
+ */
+AARU_EXPORT int32_t AARU_CALL aaruf_set_dumphw_tracks(void *context, uint8_t *data, size_t length)
+{
+    TRACE("Entering aaruf_set_dumphw_tracks(%p, %p, %zu)", context, data, length);
+
+    // Check context is correct AaruFormat context
+    if(context == NULL)
+    {
+        FATAL("Invalid context");
+
+        TRACE("Exiting aaruf_set_dumphw_tracks() = AARUF_ERROR_NOT_AARUFORMAT");
+        return AARUF_ERROR_NOT_AARUFORMAT;
+    }
+
+    aaruformat_context *ctx = context;
+
+    // Not a libaaruformat context
+    if(ctx->magic != AARU_MAGIC)
+    {
+        FATAL("Invalid context");
+
+        TRACE("Exiting aaruf_set_dumphw_tracks() = AARUF_ERROR_NOT_AARUFORMAT");
+        return AARUF_ERROR_NOT_AARUFORMAT;
+    }
+
+    // Check we are writing
+    if(!ctx->is_writing)
+    {
+        FATAL("Trying to write a read-only image");
+
+        TRACE("Exiting aaruf_set_dumphw_tracks() = AARUF_READ_ONLY");
+        return AARUF_READ_ONLY;
+    }
+
+    if(data == NULL || length == 0)
+    {
+        FATAL("Invalid data or length");
+
+        TRACE("Exiting aaruf_set_dumphw_tracks() = AARUF_ERROR_INCORRECT_DATA_SIZE");
+        return AARUF_ERROR_INCORRECT_DATA_SIZE;
+    }
+
+    const int32_t status = validate_dumphw_tracks_block(data, length);
+
+    if(status != AARUF_STATUS_OK)
+    {
+        FATAL("Invalid dump hardware tracks block");
+
+        TRACE("Exiting aaruf_set_dumphw_tracks() = %d", status);
+        return status;
+    }
+
+    uint8_t *copy = malloc(length);
+
+    if(copy == NULL)
+    {
+        TRACE("Could not allocate memory for dump hardware tracks block");
+
+        TRACE("Exiting aaruf_set_dumphw_tracks() = AARUF_ERROR_NOT_ENOUGH_MEMORY");
+        return AARUF_ERROR_NOT_ENOUGH_MEMORY;
+    }
+
+    memcpy(copy, data, length);
+    free(ctx->dumphw_tracks_block);
+    ctx->dumphw_tracks_block        = copy;
+    ctx->dumphw_tracks_block_length = length;
+    ctx->dirty_dumphw_tracks_block  = true;
+
+    TRACE("Exiting aaruf_set_dumphw_tracks() = AARUF_STATUS_OK");
+    return AARUF_STATUS_OK;
+}
+
+/**
+ * @brief Removes the dump hardware tracks block.
+ *
+ * Discards the dump hardware tracks block kept in the context. When the image is closed, the block is removed from
+ * the index, so a resumed image loses the one it had. The Dump Hardware block is not changed.
+ *
+ * @param context Pointer to the aaruformat context, opened for writing.
+ *
+ * @return Returns one of the following status codes:
+ * @retval AARUF_STATUS_OK The block was removed, or there was none.
+ * @retval AARUF_ERROR_NOT_AARUFORMAT The context is NULL or not an aaruformat context.
+ * @retval AARUF_READ_ONLY The context is not opened for writing.
+ */
+AARU_EXPORT int32_t AARU_CALL aaruf_clear_dumphw_tracks(void *context)
+{
+    TRACE("Entering aaruf_clear_dumphw_tracks(%p)", context);
+
+    if(context == NULL)
+    {
+        FATAL("Invalid context");
+
+        TRACE("Exiting aaruf_clear_dumphw_tracks() = AARUF_ERROR_NOT_AARUFORMAT");
+        return AARUF_ERROR_NOT_AARUFORMAT;
+    }
+
+    aaruformat_context *ctx = context;
+
+    if(ctx->magic != AARU_MAGIC)
+    {
+        FATAL("Invalid context");
+
+        TRACE("Exiting aaruf_clear_dumphw_tracks() = AARUF_ERROR_NOT_AARUFORMAT");
+        return AARUF_ERROR_NOT_AARUFORMAT;
+    }
+
+    if(!ctx->is_writing)
+    {
+        FATAL("Trying to write a read-only image");
+
+        TRACE("Exiting aaruf_clear_dumphw_tracks() = AARUF_READ_ONLY");
+        return AARUF_READ_ONLY;
+    }
+
+    free(ctx->dumphw_tracks_block);
+    ctx->dumphw_tracks_block        = NULL;
+    ctx->dumphw_tracks_block_length = 0;
+    ctx->dirty_dumphw_tracks_block  = true;
+
+    TRACE("Exiting aaruf_clear_dumphw_tracks() = AARUF_STATUS_OK");
+    return AARUF_STATUS_OK;
 }

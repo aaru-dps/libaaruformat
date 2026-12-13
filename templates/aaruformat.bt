@@ -761,6 +761,7 @@ enum <uint> BlockType
     SnapshotBlock                = 0x50414E53,
     ParentBlock                  = 0x50524E54,
     DumpHardwareBlock            = 0x2A504D44,
+    DumpHardwareTracksBlock      = 0x54504D44,
     TapeFileBlock                = 0x454C4654,
     TapePartitionBlock           = 0x54425054,
     CompactDiscIndexesBlock      = 0x58494443,
@@ -1091,6 +1092,32 @@ typedef struct
     uint64 crc64 <format=hex>;
     DumpHardwareEntry dumpHardware[entries];
 } DumpHardwareHeader <optimize=false>;
+
+typedef struct
+{
+    uint   startHead;
+    uint   endHead;
+    ushort startCylinder;
+    ushort endCylinder;
+    ubyte  startSubtrack;
+    ubyte  endSubtrack;
+} DumpTrackExtent;
+
+typedef struct
+{
+    uint extentCount;
+    if(extentCount > 0)
+        DumpTrackExtent extents[extentCount];
+} DumpHardwareTracksEntry <optimize=false>;
+
+typedef struct
+{
+    BlockType identifier;
+    ushort entries;
+    uint length;
+    uint64 crc64 <format=hex>;
+    DumpHardwareTracksEntry dumpHardwareTracks[entries];
+} DumpHardwareTracksHeader <optimize=false>;
 
 typedef struct
 {
@@ -1554,6 +1581,9 @@ for(i = 0; i < index.entries; i++)
             break;
         case DumpHardwareBlock:
             DumpHardwareHeader dumpHardware;
+            break;
+        case DumpHardwareTracksBlock:
+            DumpHardwareTracksHeader dumpHardwareTracks;
             break;
         case ChecksumBlock:
             ChecksumHeader checksum;

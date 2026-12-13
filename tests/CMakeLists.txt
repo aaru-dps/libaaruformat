@@ -137,6 +137,7 @@ add_executable(tests_run
     bitstream.cpp
     dpm.cpp
     dumphw.cpp
+    dumphw_tracks.cpp
     log.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/log.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/ddt/hash_map.c

@@ -338,6 +338,9 @@ AARU_EXPORT int32_t AARU_CALL aaruf_get_all_tape_partitions(const void *context,
 
 AARU_EXPORT int32_t AARU_CALL aaruf_get_dumphw(void *context, uint8_t *buffer, size_t *length);
 AARU_EXPORT int32_t AARU_CALL aaruf_set_dumphw(void *context, uint8_t *data, size_t length);
+AARU_EXPORT int32_t AARU_CALL aaruf_get_dumphw_tracks(void *context, uint8_t *buffer, size_t *length);
+AARU_EXPORT int32_t AARU_CALL aaruf_set_dumphw_tracks(void *context, uint8_t *data, size_t length);
+AARU_EXPORT int32_t AARU_CALL aaruf_clear_dumphw_tracks(void *context);
 
 AARU_EXPORT int32_t AARU_CALL aaruf_get_dpm(const void *context, uint8_t *buffer, size_t *length);
 AARU_EXPORT int32_t AARU_CALL aaruf_set_dpm(void *context, const uint8_t *data, size_t length);

@@ -78,6 +78,9 @@ bool      find_cd_track_for_sector(const TrackEntry *tracks, int count, int64_t 
 void      process_cicm_block(aaruformat_context *ctx, const IndexEntry *entry);
 void      process_aaru_metadata_json_block(aaruformat_context *ctx, const IndexEntry *entry);
 void      process_dumphw_block(aaruformat_context *ctx, const IndexEntry *entry);
+void      process_dumphw_tracks_block(aaruformat_context *ctx, const IndexEntry *entry);
+int32_t   validate_dumphw_tracks_block(const uint8_t *data, size_t length);
+uint16_t  dumphw_entry_count(const aaruformat_context *ctx);
 void      process_dpm_block(aaruformat_context *ctx, const IndexEntry *entry);
 int32_t   validate_dpm_block(const uint8_t *data, size_t length);
 int32_t   recover_dpm_block(aaruformat_context *ctx);

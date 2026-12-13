@@ -627,6 +627,7 @@ AARU_EXPORT void *AARU_CALL aaruf_create(const char *filepath, const uint32_t me
     ctx->dirty_geometry_block                = true;
     ctx->dirty_metadata_block                = true;
     ctx->dirty_dumphw_block                  = true;
+    ctx->dirty_dumphw_tracks_block           = true;
     ctx->dirty_cicm_block                    = true;
     ctx->dirty_json_block                    = true;
     ctx->dirty_dpm_block                     = true;

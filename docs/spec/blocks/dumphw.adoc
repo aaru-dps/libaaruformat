@@ -161,3 +161,7 @@ Each dump hardware entry is followed by a sequence of string fields in the follo
 . Software Operating System
 
 Immediately after the final string (`Software Operating System`), the list of extents associated with that hardware entry begins.
+
+Extents name logical sectors only.
+For images whose contents are physical tracks (flux captures, bitstreams), the physical tracks each entry read are listed in the companion Dump Hardware Tracks Block (`DMPT`), which has one entry per entry of this block in the same order.
+This block is the same with or without it.

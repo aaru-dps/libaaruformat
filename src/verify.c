@@ -519,6 +519,49 @@ AARU_EXPORT int32_t AARU_CALL aaruf_verify_image(void *context)
                 crc64_context = NULL;
                 break;
             }
+            case DumpHardwareTracksBlock:
+            {
+                DumpHardwareTracksHeader dumphw_tracks_header;
+                read_bytes = fread(&dumphw_tracks_header, 1, sizeof(DumpHardwareTracksHeader), ctx->imageStream);
+                if(read_bytes != sizeof(DumpHardwareTracksHeader) ||
+                   dumphw_tracks_header.identifier != DumpHardwareTracksBlock)
+                {
+                    FATAL("Could not read dump hardware tracks header");
+                    status = AARUF_ERROR_CANNOT_READ_BLOCK;
+                    goto cleanup;
+                }
+
+                crc64_context = aaruf_crc64_init();
+                if(crc64_context == NULL)
+                {
+                    FATAL("Could not initialize CRC64 context");
+                    status = AARUF_ERROR_CANNOT_READ_BLOCK;
+                    goto cleanup;
+                }
+
+                status = update_crc64_from_stream(ctx->imageStream, dumphw_tracks_header.length, buffer, VERIFY_SIZE,
+                                                  crc64_context, "dump hardware tracks block");
+                if(status != AARUF_STATUS_OK) goto cleanup;
+
+                if(aaruf_crc64_final(crc64_context, &crc64) != 0)
+                {
+                    FATAL("Could not finalize CRC64 for dump hardware tracks block");
+                    status = AARUF_ERROR_CANNOT_READ_BLOCK;
+                    goto cleanup;
+                }
+
+                if(crc64 != dumphw_tracks_header.crc64)
+                {
+                    FATAL("Expected dump hardware tracks CRC 0x%16llX but got 0x%16llX", dumphw_tracks_header.crc64,
+                          crc64);
+                    status = AARUF_ERROR_INVALID_BLOCK_CRC;
+                    goto cleanup;
+                }
+
+                aaruf_crc64_free(crc64_context);
+                crc64_context = NULL;
+                break;
+            }
             case TwinSectorTable:
                 status = verify_twin_sector_table(ctx, entry->offset);
                 if(status != AARUF_STATUS_OK)

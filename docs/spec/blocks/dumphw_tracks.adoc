@@ -1,0 +1,135 @@
+=== 🖥️ Dump Hardware Tracks Block (`DMPT`)
+
+This block is the companion of the Dump Hardware Block (`DMP*`) for images whose contents are physical tracks, such as flux captures and bitstreams, instead of, or besides, logical sectors.
+The extents of a dump hardware entry can only name sectors; this block names the physical tracks each dump hardware entry read, as ranges of heads, cylinders and subtracks.
+
+The Dump Hardware Block is not changed by this block, so readers that do not know `DMPT` skip it and still read the dump hardware.
+
+The block has one entry per dump hardware entry, in the same order: entry _i_ of this block describes entry _i_ of the Dump Hardware Block.
+Its `entries` must equal the `entries` of the Dump Hardware Block; a block whose `entries` differ is stale, and is ignored by readers and not written by writers.
+An image has at most one `DMPT` block, and only if it has a Dump Hardware Block.
+An entry may have no extents, for example for a drive that read only sectors.
+
+==== Structure Definition
+
+[source,c]
+/** Dump hardware tracks block, lists the physical tracks read by each entry of the dump hardware block */
+typedef struct DumpHardwareTracksHeader
+{
+    uint32_t identifier;  ///< Block identifier, must be BlockType::DumpHardwareTracksBlock.
+    uint16_t entries;     ///< Number of entries, one per entry of the Dump Hardware block, in the same order.
+    uint32_t length;      ///< Total payload bytes after this header (extent counts and extents of every entry).
+    uint64_t crc64;       ///< CRC64-ECMA of the payload.
+} DumpHardwareTracksHeader;
+
+==== Field Descriptions
+
+[cols="2,2,2,6",options="header"]
+|===
+|Type
+|Size
+|Name
+|Description
+
+|uint32_t
+|4 bytes
+|identifier
+|The dump hardware tracks block identifier, always `DMPT` (`0x54504D44`)
+
+|uint16_t
+|2 bytes
+|entries
+|The number of entries following this header, equal to the number of entries of the Dump Hardware Block
+
+|uint32_t
+|4 bytes
+|length
+|The length in bytes of the data following this header
+
+|uint64_t
+|8 bytes
+|crc64
+|The CRC64-ECMA checksum of the data following this header
+|===
+
+==== Entries
+
+Each entry is a `uint32_t` count of extents followed by that many track extents.
+The entries follow each other with no padding, and their total size equals `length`.
+
+[cols="2,2,2,6",options="header"]
+|===
+|Type
+|Size
+|Name
+|Description
+
+|uint32_t
+|4 bytes
+|extentCount
+|How many track extents follow, 0 if none
+
+|DumpTrackExtent[]
+|14 × extentCount bytes
+|extents
+|The physical tracks read by the dump hardware entry
+|===
+
+==== Track extents
+
+[source,c]
+/** Inclusive range of physical tracks read by one dump hardware entry */
+typedef struct DumpTrackExtent
+{
+    uint32_t startHead;      ///< First head (inclusive).
+    uint32_t endHead;        ///< Last head (inclusive).
+    uint16_t startCylinder;  ///< First cylinder (inclusive).
+    uint16_t endCylinder;    ///< Last cylinder (inclusive).
+    uint8_t  startSubtrack;  ///< First subtrack (inclusive).
+    uint8_t  endSubtrack;    ///< Last subtrack (inclusive).
+} DumpTrackExtent;
+
+==== Field Descriptions
+
+[cols="2,2,2,6",options="header"]
+|===
+|Type
+|Size
+|Name
+|Description
+
+|uint32_t
+|4 bytes
+|startHead
+|First head of the range (inclusive)
+
+|uint32_t
+|4 bytes
+|endHead
+|Last head of the range (inclusive)
+
+|uint16_t
+|2 bytes
+|startCylinder
+|First cylinder of the range (inclusive)
+
+|uint16_t
+|2 bytes
+|endCylinder
+|Last cylinder of the range (inclusive)
+
+|uint8_t
+|1 byte
+|startSubtrack
+|First subtrack of the range (inclusive)
+
+|uint8_t
+|1 byte
+|endSubtrack
+|Last subtrack of the range (inclusive)
+|===
+
+An extent covers every track whose head, cylinder and subtrack are each within its ranges.
+Heads, cylinders and subtracks have the same widths and meaning as the head, track and subtrack that identify flux captures (`FLUX`) and bitstreams (`BITS`).
+
+The block is protected by erasure coding as the other metadata blocks are, when the image has it.
