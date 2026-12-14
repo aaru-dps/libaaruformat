@@ -179,6 +179,10 @@ AARU_EXPORT int32_t AARU_CALL aaruf_set_floppy_skew_table(void *context, uint8_t
                                                           size_t count);
 AARU_EXPORT int32_t AARU_CALL aaruf_get_floppy_skew_table(const void *context, uint8_t table, uint16_t *entries,
                                                           size_t *count);
+AARU_EXPORT int32_t AARU_CALL aaruf_set_floppy_piece_table(void *context, uint8_t table, const TrackLayoutPiece *pieces,
+                                                           size_t count);
+AARU_EXPORT int32_t AARU_CALL aaruf_get_floppy_piece_table(const void *context, uint8_t table,
+                                                           TrackLayoutPiece *pieces, size_t *count);
 AARU_EXPORT int32_t AARU_CALL aaruf_write_floppy_track(void *context, const FloppyTrackInfo *info,
                                                        const FloppySectorInfo *sectors, size_t count,
                                                        const uint8_t *data, size_t length);

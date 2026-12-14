@@ -1407,3 +1407,391 @@ TEST_F(TrackLayoutFixture, DoubleStepMapping)
     EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
     remove(kFilename);
 }
+
+namespace
+{
+TrackLayoutPiece SectorPiece(const uint8_t head, const uint16_t id, const uint8_t size_code,
+                             const uint16_t first_position, const uint16_t count)
+{
+    TrackLayoutPiece piece;
+    memset(&piece, 0, sizeof(piece));
+    piece.kind          = kFloppyPieceSector;
+    piece.head          = head;
+    piece.sectorId      = id;
+    piece.sizeCode      = size_code;
+    piece.firstPosition = first_position;
+    piece.count         = count;
+    return piece;
+}
+
+TrackLayoutPiece AliasPiece(const uint16_t first_position, const uint16_t count, const uint16_t source)
+{
+    TrackLayoutPiece piece;
+    memset(&piece, 0, sizeof(piece));
+    piece.kind          = kFloppyPieceAlias;
+    piece.firstPosition = first_position;
+    piece.count         = count;
+    piece.source        = source;
+    return piece;
+}
+
+TrackLayoutMapping PiecesMapping(const uint64_t first_lba, const uint16_t first_cylinder, const uint16_t last_cylinder,
+                                 const uint16_t sectors_per_track, const uint8_t table)
+{
+    TrackLayoutMapping mapping =
+        Mapping(first_lba, kFloppyMappingRegionUser, first_cylinder, last_cylinder, 0, 1, sectors_per_track, 0, 512, 0);
+    mapping.flags     = kFloppyMappingPieces;
+    mapping.skewTable = table;
+    return mapping;
+}
+
+/// IBM XDF 3.5" HD: cylinder 0 and cylinders 1 to 79, 46 logical sectors of 512 bytes per cylinder.
+std::vector<TrackLayoutPiece> XdfCylinder0()
+{
+    std::vector<TrackLayoutPiece> pieces;
+    for(uint16_t i = 0; i < 11; i++) pieces.push_back(SectorPiece(0, 0x81 + i, 2, i, 1));
+    pieces.push_back(SectorPiece(1, 0x81, 2, 11, 1));
+    pieces.push_back(AliasPiece(12, 11, 1));
+    for(uint16_t i = 0; i < 14; i++) pieces.push_back(SectorPiece(1, 0x82 + i, 2, 23 + i, 1));
+    for(uint16_t i = 0; i < 4; i++) pieces.push_back(SectorPiece(1, 0x90 + i, 2, 42 + i, 1));
+    return pieces;
+}
+
+std::vector<TrackLayoutPiece> XdfCylinders()
+{
+    return {SectorPiece(0, 0x83, 3, 0, 2),  SectorPiece(0, 0x84, 4, 2, 4),  SectorPiece(1, 0x86, 6, 6, 16),
+            SectorPiece(0, 0x82, 2, 22, 1), SectorPiece(1, 0x82, 2, 23, 1), SectorPiece(0, 0x86, 6, 24, 16),
+            SectorPiece(1, 0x84, 4, 40, 4), SectorPiece(1, 0x83, 3, 44, 2)};
+}
+
+uint8_t XdfSeed(const uint16_t cylinder, const uint8_t head, const uint16_t id)
+{
+    return static_cast<uint8_t>(cylinder * 7 + head * 50 + id);
+}
+
+/// Writes both heads of an XDF cylinder from its piece table, each physical sector with its own data.
+void WriteXdfCylinder(void *ctx, const uint16_t cylinder, const std::vector<TrackLayoutPiece> &pieces,
+                      const bool extra_sector = false)
+{
+    for(uint8_t head = 0; head < 2; head++)
+    {
+        std::vector<FloppySectorInfo> sectors;
+        std::vector<uint8_t>          data;
+
+        for(const auto &piece : pieces)
+        {
+            if(piece.kind != kFloppyPieceSector || piece.head != head) continue;
+
+            const uint32_t size  = 128u << piece.sizeCode;
+            const auto     bytes = Pattern(size, XdfSeed(cylinder, head, piece.sectorId));
+            sectors.push_back(Sector(cylinder, head, piece.sectorId, piece.sizeCode, 0, SectorStatusDumped,
+                                     static_cast<uint32_t>(data.size()), size));
+            data.insert(data.end(), bytes.begin(), bytes.end());
+        }
+
+        // A sector no piece names: cylinder 0 of XDF has a sector 1 on head 0
+        if(extra_sector && head == 0)
+        {
+            const auto bytes = Pattern(512, 0xA5);
+            sectors.push_back(
+                Sector(cylinder, head, 1, 2, 0, SectorStatusDumped, static_cast<uint32_t>(data.size()), 512));
+            data.insert(data.end(), bytes.begin(), bytes.end());
+        }
+
+        const FloppyTrackInfo info = Track(head, cylinder, kFloppyEncodingMfm, kFloppyTrackComplete, 500);
+        ASSERT_EQ(aaruf_write_floppy_track(ctx, &info, sectors.data(), sectors.size(), data.data(), data.size()),
+                  AARUF_STATUS_OK);
+    }
+}
+
+/// The 512 bytes a logical sector of XDF has, from the piece table, or empty when no physical sector holds it.
+std::vector<uint8_t> XdfExpected(const uint16_t cylinder, uint32_t position,
+                                 const std::vector<TrackLayoutPiece> &pieces)
+{
+    for(int pass = 0; pass < 2; pass++)
+        for(const auto &piece : pieces)
+        {
+            if(position < piece.firstPosition || position >= piece.firstPosition + piece.count) continue;
+
+            if(piece.kind == kFloppyPieceAlias)
+            {
+                position = piece.source + position - piece.firstPosition;
+                break;
+            }
+
+            const auto   bytes  = Pattern(128u << piece.sizeCode, XdfSeed(cylinder, piece.head, piece.sectorId));
+            const size_t offset = (position - piece.firstPosition) * 512u;
+            return {bytes.begin() + static_cast<long>(offset), bytes.begin() + static_cast<long>(offset + 512)};
+        }
+
+    return {};
+}
+}  // namespace
+
+/// IBM XDF: sectors of several sizes, some holding logical sectors of the other head's logical track, an alias of
+/// the first FAT, logical sectors no physical sector holds, and a sector no piece names.
+TEST_F(TrackLayoutFixture, PieceTablesXdf)
+{
+    const char *kFilename = "test_track_layout_xdf.aif";
+    void       *ctx       = aaruf_create(kFilename, XDF_35, 512, 3680, 0, 0, kOptions,
+                                         reinterpret_cast<const uint8_t *>("gtest"), 5, 0, 0, false);
+    ASSERT_NE(ctx, nullptr);
+
+    const auto cylinder0 = XdfCylinder0();
+    const auto cylinders = XdfCylinders();
+
+    ASSERT_EQ(aaruf_set_floppy_piece_table(ctx, 1, cylinder0.data(), cylinder0.size()), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_set_floppy_piece_table(ctx, 2, cylinders.data(), cylinders.size()), AARUF_STATUS_OK);
+
+    const TrackLayoutMapping mappings[2] = {PiecesMapping(0, 0, 0, 23, 1), PiecesMapping(46, 1, 79, 23, 2)};
+    ASSERT_EQ(aaruf_set_floppy_mappings(ctx, mappings, 2), AARUF_STATUS_OK);
+
+    WriteXdfCylinder(ctx, 0, cylinder0, true);
+    WriteXdfCylinder(ctx, 1, cylinders);
+    WriteXdfCylinder(ctx, 2, cylinders);
+
+    // An alias has no physical sector to write
+    const auto by_address = Pattern(512, 0x11);
+    EXPECT_EQ(aaruf_write_sector(ctx, 12, false, by_address.data(), SectorStatusDumped, 512),
+              AARUF_ERROR_INVALID_FLOPPY_MAPPING);
+    EXPECT_EQ(aaruf_write_sector_twin(ctx, 12, false, 1, by_address.data(), SectorStatusDumped, 512),
+              AARUF_ERROR_INVALID_FLOPPY_MAPPING);
+
+    // A sector of the wrong length for its piece
+    FloppySectorInfo      wrong = Sector(3, 1, 0x86, 6, 0, SectorStatusDumped, 0, 512);
+    const FloppyTrackInfo track = Track(1, 3);
+    EXPECT_EQ(aaruf_write_floppy_track(ctx, &track, &wrong, 1, by_address.data(), 512),
+              AARUF_ERROR_INCORRECT_DATA_SIZE);
+
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+    EXPECT_EQ(aaruf_verify_image(ctx), AARUF_STATUS_OK);
+
+    // The tables come back
+    std::vector<TrackLayoutPiece> table(64);
+    size_t                        count = table.size();
+    ASSERT_EQ(aaruf_get_floppy_piece_table(ctx, 1, table.data(), &count), AARUF_STATUS_OK);
+    ASSERT_EQ(count, cylinder0.size());
+    EXPECT_EQ(memcmp(table.data(), cylinder0.data(), count * sizeof(TrackLayoutPiece)), 0);
+    count = 0;
+    EXPECT_EQ(aaruf_get_floppy_piece_table(ctx, 2, nullptr, &count), AARUF_ERROR_BUFFER_TOO_SMALL);
+    EXPECT_EQ(count, cylinders.size());
+
+    // Every logical sector of the cylinders written: its piece of the physical sector, its alias' source, or nothing
+    for(uint16_t cylinder = 0; cylinder < 3; cylinder++)
+        for(uint32_t position = 0; position < 46; position++)
+        {
+            const auto expected = XdfExpected(cylinder, position, cylinder == 0 ? cylinder0 : cylinders);
+            uint8_t    status   = 0;
+            int32_t    res      = 0;
+            const auto data     = ReadSector(ctx, cylinder * 46u + position, &status, &res);
+
+            if(expected.empty())
+            {
+                EXPECT_EQ(res, AARUF_STATUS_SECTOR_NOT_DUMPED) << cylinder << " " << position;
+                continue;
+            }
+
+            EXPECT_EQ(res, AARUF_STATUS_OK) << cylinder << " " << position;
+            EXPECT_EQ(status, SectorStatusDumped) << cylinder << " " << position;
+            EXPECT_EQ(data, expected) << cylinder << " " << position;
+        }
+
+    // The 8 KiB sector of head 1 starts in head 0's logical track: position 6 is its first 512 bytes
+    uint8_t status = 0;
+    int32_t res    = 0;
+    const auto big = Pattern(8192, XdfSeed(1, 1, 0x86));
+    EXPECT_EQ(ReadSector(ctx, 46 + 6, &status, &res), std::vector<uint8_t>(big.begin(), big.begin() + 512));
+
+    // The alias reads its source: the second FAT is the first
+    EXPECT_EQ(ReadSector(ctx, 12, &status, &res), ReadSector(ctx, 1, &status, &res));
+
+    // The physical sectors read back whole
+    FloppyTrackInfo info;
+    auto            layout = Layout(ctx, 1, 1, &info);
+    ASSERT_EQ(layout.size(), 4u);
+    EXPECT_TRUE(info.flags & kFloppyTrackMapped);
+
+    uint32_t slot = 0;
+    ASSERT_EQ(aaruf_find_floppy_sector(ctx, 1, 1, 0, 0x86, 0, &slot), AARUF_STATUS_OK);
+    EXPECT_EQ(layout[slot].sectorAddress, 46u + 6u);
+    EXPECT_EQ(layout[slot].length, 8192u);
+    EXPECT_EQ(layout[slot].status, SectorStatusDumped);
+
+    std::vector<uint8_t> physical(8192);
+    uint32_t             length = 8192;
+    FloppySectorInfo     sector;
+    ASSERT_EQ(aaruf_read_floppy_sector(ctx, 1, 1, 0, slot, physical.data(), &length, &sector), AARUF_STATUS_OK);
+    EXPECT_EQ(physical, Pattern(8192, XdfSeed(1, 1, 0x86)));
+
+    std::vector<uint8_t>          whole(32768);
+    std::vector<FloppySectorInfo> records(8);
+    size_t                        whole_length = whole.size();
+    size_t                        record_count = records.size();
+    ASSERT_EQ(aaruf_read_floppy_track(ctx, 0, 2, 0, whole.data(), &whole_length, records.data(), &record_count),
+              AARUF_STATUS_OK);
+    ASSERT_EQ(record_count, 4u);
+    EXPECT_EQ(whole_length, 1024u + 2048u + 512u + 8192u);
+    for(size_t i = 0; i < record_count; i++)
+    {
+        const auto expected = Pattern(128u << records[i].idSizeCode, XdfSeed(2, 0, records[i].idSector));
+        EXPECT_EQ(memcmp(whole.data() + records[i].offset, expected.data(), expected.size()), 0) << i;
+    }
+
+    // Address to slot: inside a sector, through an alias, or nowhere
+    uint32_t head     = 0;
+    uint16_t cylinder = 0;
+    uint8_t  subtrack = 0;
+    ASSERT_EQ(aaruf_floppy_address_to_slot(ctx, 46 + 10, 0, 0, &head, &cylinder, &subtrack, &slot), AARUF_STATUS_OK);
+    EXPECT_EQ(head, 1u);
+    EXPECT_EQ(cylinder, 1u);
+    EXPECT_EQ(layout[slot].idSector, 0x86);
+
+    ASSERT_EQ(aaruf_floppy_address_to_slot(ctx, 15, 0, 0, &head, &cylinder, &subtrack, &slot), AARUF_STATUS_OK);
+    const auto track0 = Layout(ctx, 0, 0, nullptr);
+    EXPECT_EQ(head, 0u);
+    EXPECT_EQ(track0[slot].idSector, 0x85) << "position 15 copies position 4";
+    EXPECT_EQ(aaruf_floppy_address_to_slot(ctx, 38, 0, 0, &head, &cylinder, &subtrack, &slot),
+              AARUF_ERROR_SECTOR_NOT_FOUND);
+
+    uint64_t address = 0;
+    ASSERT_EQ(aaruf_floppy_chs_to_address(ctx, 0, 5, 0x86, &address, nullptr), AARUF_STATUS_OK);
+    EXPECT_EQ(address, 5u * 46u + 24u);
+
+    // The sector no piece names is loose, in the overflow area
+    ASSERT_EQ(track0.size(), 12u);
+    EXPECT_EQ(track0[11].idSector, 1);
+    EXPECT_EQ(track0[11].addressKind, kFloppyAddressOverflow);
+    EXPECT_GE(track0[11].sectorAddress, 3680u);
+    length = 512;
+    std::vector<uint8_t> loose(512);
+    ASSERT_EQ(aaruf_read_floppy_sector(ctx, 0, 0, 0, 11, loose.data(), &length, nullptr), AARUF_STATUS_OK);
+    EXPECT_EQ(loose, Pattern(512, 0xA5));
+
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}
+
+/// Every rule of the piece tables: on their own, and against the mappings that use them.
+TEST_F(TrackLayoutFixture, PieceTableValidation)
+{
+    const char *kFilename = "test_track_layout_pieces_validation.aif";
+    void       *ctx       = aaruf_create(kFilename, XDF_35, 512, 3680, 0, 0, kOptions,
+                                         reinterpret_cast<const uint8_t *>("gtest"), 5, 0, 0, false);
+    ASSERT_NE(ctx, nullptr);
+
+    const TrackLayoutPiece overlapping[2] = {SectorPiece(0, 0x83, 3, 0, 2), SectorPiece(0, 0x84, 2, 1, 1)};
+    EXPECT_EQ(aaruf_set_floppy_piece_table(ctx, 1, overlapping, 2), AARUF_ERROR_INVALID_FLOPPY_MAPPING);
+
+    const TrackLayoutPiece alias_to_alias[3] = {SectorPiece(0, 0x81, 2, 0, 1), AliasPiece(1, 1, 0),
+                                                AliasPiece(2, 1, 1)};
+    EXPECT_EQ(aaruf_set_floppy_piece_table(ctx, 1, alias_to_alias, 3), AARUF_ERROR_INVALID_FLOPPY_MAPPING);
+
+    const TrackLayoutPiece alias_to_nothing[2] = {SectorPiece(0, 0x81, 2, 0, 1), AliasPiece(1, 1, 5)};
+    EXPECT_EQ(aaruf_set_floppy_piece_table(ctx, 1, alias_to_nothing, 2), AARUF_ERROR_INVALID_FLOPPY_MAPPING);
+
+    const TrackLayoutPiece same_sector[2] = {SectorPiece(0, 0x81, 2, 0, 1), SectorPiece(0, 0x81, 2, 1, 1)};
+    EXPECT_EQ(aaruf_set_floppy_piece_table(ctx, 1, same_sector, 2), AARUF_ERROR_INVALID_FLOPPY_MAPPING);
+
+    TrackLayoutPiece reserved = SectorPiece(0, 0x81, 2, 0, 1);
+    reserved.reserved         = 1;
+    EXPECT_EQ(aaruf_set_floppy_piece_table(ctx, 1, &reserved, 1), AARUF_ERROR_INVALID_FLOPPY_MAPPING);
+
+    EXPECT_EQ(aaruf_set_floppy_piece_table(ctx, 0, same_sector, 1), AARUF_ERROR_INVALID_FLOPPY_MAPPING);
+
+    // Valid on their own, but not for these mappings: a count that is not the sector's size, a position past the
+    // cylinder, a head the mapping does not have
+    const TrackLayoutPiece wrong_count[1] = {SectorPiece(0, 0x83, 3, 0, 1)};
+    const TrackLayoutPiece far[1]         = {SectorPiece(0, 0x81, 2, 46, 1)};
+    const TrackLayoutPiece third_head[1]  = {SectorPiece(2, 0x81, 2, 0, 1)};
+    ASSERT_EQ(aaruf_set_floppy_piece_table(ctx, 1, wrong_count, 1), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_set_floppy_piece_table(ctx, 2, far, 1), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_set_floppy_piece_table(ctx, 3, third_head, 1), AARUF_STATUS_OK);
+
+    TrackLayoutMapping mapping = PiecesMapping(0, 0, 79, 23, 1);
+    EXPECT_EQ(aaruf_set_floppy_mappings(ctx, &mapping, 1), AARUF_ERROR_INVALID_FLOPPY_MAPPING) << "wrong count";
+    mapping.skewTable = 2;
+    EXPECT_EQ(aaruf_set_floppy_mappings(ctx, &mapping, 1), AARUF_ERROR_INVALID_FLOPPY_MAPPING) << "far position";
+    mapping.skewTable = 3;
+    EXPECT_EQ(aaruf_set_floppy_mappings(ctx, &mapping, 1), AARUF_ERROR_INVALID_FLOPPY_MAPPING) << "third head";
+    mapping.skewTable = 0;
+    EXPECT_EQ(aaruf_set_floppy_mappings(ctx, &mapping, 1), AARUF_ERROR_INVALID_FLOPPY_MAPPING) << "no table";
+    mapping.skewTable = 4;
+    EXPECT_EQ(aaruf_set_floppy_mappings(ctx, &mapping, 1), AARUF_ERROR_INVALID_FLOPPY_MAPPING) << "table not set";
+    mapping.skewTable = 1;
+    mapping.order     = kFloppyTrackOrderSidesSequential;
+    EXPECT_EQ(aaruf_set_floppy_mappings(ctx, &mapping, 1), AARUF_ERROR_INVALID_FLOPPY_MAPPING) << "sides sequential";
+
+    // A good table, then a replacement the mapping that uses it would refuse
+    const auto cylinders = XdfCylinders();
+    ASSERT_EQ(aaruf_set_floppy_piece_table(ctx, 1, cylinders.data(), cylinders.size()), AARUF_STATUS_OK);
+    mapping       = PiecesMapping(0, 0, 79, 23, 1);
+    mapping.sizeCode = 2;
+    EXPECT_EQ(aaruf_set_floppy_mappings(ctx, &mapping, 1), AARUF_ERROR_INVALID_FLOPPY_MAPPING) << "size code";
+    mapping.sizeCode = 0;
+    ASSERT_EQ(aaruf_set_floppy_mappings(ctx, &mapping, 1), AARUF_STATUS_OK);
+    EXPECT_EQ(aaruf_set_floppy_piece_table(ctx, 1, wrong_count, 1), AARUF_ERROR_INVALID_FLOPPY_MAPPING);
+
+    // No other mapping on the tracks of a Pieces mapping, whatever the sector IDs
+    const TrackLayoutMapping two[2] = {mapping, Mapping(0, kFloppyMappingRegionOverflow, 5, 5, 0, 0, 1, 1)};
+    EXPECT_EQ(aaruf_set_floppy_mappings(ctx, two, 2), AARUF_ERROR_INVALID_FLOPPY_MAPPING);
+
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}
+
+/// A logical sector written by address gives the physical sector holding it its record, once.
+TEST_F(TrackLayoutFixture, PieceTableWriteByAddress)
+{
+    const char *kFilename = "test_track_layout_pieces_lba.aif";
+    void       *ctx       = aaruf_create(kFilename, XDF_35, 512, 3680, 0, 0, kOptions,
+                                         reinterpret_cast<const uint8_t *>("gtest"), 5, 0, 0, false);
+    ASSERT_NE(ctx, nullptr);
+
+    const auto cylinder0 = XdfCylinder0();
+    const auto cylinders = XdfCylinders();
+    ASSERT_EQ(aaruf_set_floppy_piece_table(ctx, 1, cylinder0.data(), cylinder0.size()), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_set_floppy_piece_table(ctx, 2, cylinders.data(), cylinders.size()), AARUF_STATUS_OK);
+    const TrackLayoutMapping mappings[2] = {PiecesMapping(0, 0, 0, 23, 1), PiecesMapping(46, 1, 79, 23, 2)};
+    ASSERT_EQ(aaruf_set_floppy_mappings(ctx, mappings, 2), AARUF_STATUS_OK);
+
+    // Positions 9 and 10 of cylinder 4 are in the 8 KiB sector 0x86 of head 1; 40 is not dumped, no sector holds it
+    const auto first  = Pattern(512, 0x40);
+    const auto second = Pattern(512, 0x41);
+    ASSERT_EQ(aaruf_write_sector(ctx, 4 * 46 + 9, false, first.data(), SectorStatusDumped, 512), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_write_sector(ctx, 4 * 46 + 10, false, second.data(), SectorStatusDumped, 512), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_write_sector(ctx, 40, false, second.data(), SectorStatusDumped, 512), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+    EXPECT_EQ(aaruf_verify_image(ctx), AARUF_STATUS_OK);
+
+    FloppyTrackInfo info;
+    const auto      layout = Layout(ctx, 1, 4, &info);
+    ASSERT_EQ(layout.size(), 1u);
+    EXPECT_TRUE(info.flags & kFloppyTrackLogicalOrder);
+    EXPECT_EQ(layout[0].idSector, 0x86);
+    EXPECT_EQ(layout[0].idSizeCode, 6);
+    EXPECT_EQ(layout[0].idCylinder, 4);
+    EXPECT_EQ(layout[0].idHead, 1);
+    EXPECT_EQ(layout[0].sectorAddress, 4u * 46u + 6u);
+    EXPECT_EQ(layout[0].length, 8192u);
+    EXPECT_EQ(layout[0].status, SectorStatusErrored) << "some of its logical sectors are not dumped";
+
+    std::vector<uint8_t> physical(8192);
+    uint32_t             length = 8192;
+    ASSERT_EQ(aaruf_read_floppy_sector(ctx, 1, 4, 0, 0, physical.data(), &length, nullptr), AARUF_STATUS_OK);
+    EXPECT_EQ(memcmp(physical.data() + 3 * 512, first.data(), 512), 0);
+    EXPECT_EQ(memcmp(physical.data() + 4 * 512, second.data(), 512), 0);
+    EXPECT_EQ(physical[0], 0);
+
+    size_t tracks = 0;
+    ASSERT_EQ(aaruf_get_floppy_tracks(ctx, nullptr, &tracks), AARUF_ERROR_BUFFER_TOO_SMALL);
+    EXPECT_EQ(tracks, 1u) << "position 40 of cylinder 0 has no sector";
+
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}

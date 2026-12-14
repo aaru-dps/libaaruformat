@@ -1345,8 +1345,15 @@ enum <ubyte> FloppyTrackOrder
 typedef enum <ubyte> {
     FloppyMappingAnyIdCylinder = 0x01,
     FloppyMappingAnyIdHead     = 0x02,
-    FloppyMappingDoubleStep    = 0x04
+    FloppyMappingDoubleStep    = 0x04,
+    FloppyMappingPieces        = 0x08
 } FloppyMappingFlags <edit=flags>;
+
+enum <ubyte> FloppyPieceKind
+{
+    FloppyPieceSector = 0,
+    FloppyPieceAlias  = 1
+};
 
 typedef enum <ushort> {
     FloppyTrackComplete     = 0x0001,
@@ -1398,6 +1405,27 @@ typedef struct
 
 typedef struct
 {
+    FloppyPieceKind kind;
+    ubyte           head;
+    uint16          sectorId <format=hex>;
+    ubyte           sizeCode;
+    ubyte           reserved;
+    uint16          firstPosition;
+    uint16          count;
+    uint16          source;
+} TrackLayoutPiece;
+
+typedef struct
+{
+    uint16 entries;
+    uint16 reserved0;
+    uint   reserved1;
+    if(entries > 0)
+        TrackLayoutPiece pieces[(entries + 1) & ~1];
+} TrackLayoutPieceTable <optimize=false>;
+
+typedef struct
+{
     uint64           firstSector;
     uint             head;
     uint16           track;
@@ -1436,7 +1464,8 @@ typedef struct
     ubyte           mappings;
     ubyte           skewTables;
     uint            tracks;
-    uint            reserved2;
+    ubyte           pieceTables;
+    ubyte           reserved3[3];
     uint64          sectors;
     uint64          cmpLength;
     uint64          length;
@@ -1452,6 +1481,8 @@ typedef struct
             TrackLayoutSector sectorEntries[sectors] <optimize=true>;
         if(skewTables > 0)
             TrackLayoutSkewTable skewTableEntries[skewTables];
+        if(pieceTables > 0)
+            TrackLayoutPieceTable pieceTableEntries[pieceTables];
     }
     else
         ubyte payload[cmpLength];

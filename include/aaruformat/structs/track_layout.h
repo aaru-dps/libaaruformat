@@ -36,10 +36,13 @@
  *   then header.skewTables times:
  *     TrackLayoutSkewTable table;
  *     uint16_t             positions[table.entries];   // zero padded to a multiple of 4 entries
+ *   then header.pieceTables times:
+ *     TrackLayoutPieceTable table;
+ *     TrackLayoutPiece      pieces[table.entries];     // zero padded to a multiple of 2 entries
  * @endcode
  *
  * Every structure is packed and has its fields at naturally aligned offsets, and its size is a multiple of 8, so
- * arrays of them are aligned too.
+ * arrays of them are aligned too; TrackLayoutPiece is 12 bytes, and its tables are padded to keep the next aligned.
  */
 
 #ifndef LIBAARUFORMAT_TRACK_LAYOUT_H
@@ -60,7 +63,8 @@ typedef struct TrackLayoutHeader
     uint8_t  mappings;     ///< Number of TrackLayoutMapping entries.
     uint8_t  skewTables;   ///< Number of sector skew tables, after the sectors.
     uint32_t tracks;       ///< Number of TrackLayoutTrack entries.
-    uint32_t reserved2;    ///< Must be 0.
+    uint8_t  pieceTables;  ///< Number of piece tables, after the skew tables.
+    uint8_t  reserved3[3]; ///< Must be 0.
     uint64_t sectors;      ///< Number of TrackLayoutSector entries.
     uint64_t cmpLength;    ///< Compressed payload length (includes LZMA properties when Lzma).
     uint64_t length;       ///< Uncompressed payload length.
@@ -84,6 +88,11 @@ typedef struct TrackLayoutHeader
  * sector IDs.
  * In the User region the address is the LBA. In the Overflow region it is relative to the overflow area, and the
  * ordinary API reads it as LBA (user sectors + address).
+ *
+ * A mapping with the kFloppyMappingPieces flag gives addresses to logical sectors instead, of sectorSize bytes each:
+ * a cylinder has sectorsPerTrack times its heads of them, the logical sector at position p of a cylinder having
+ * address firstLba + cylinder * sectorsPerTrack * heads + p, and its piece table says which physical sector holds each
+ * one (see TrackLayoutPiece). Such a mapping is Interleaved, and its sizeCode and firstSectorId are 0.
  */
 typedef struct TrackLayoutMapping
 {
@@ -98,8 +107,9 @@ typedef struct TrackLayoutMapping
     uint8_t  region;           ///< FloppyMappingRegion.
     uint8_t  order;            ///< FloppyTrackOrder.
     uint8_t  sizeCode;         ///< Expected N (size code) of the sectors.
-    uint8_t  skewTable;        ///< Sector skew table (1-based), 0 for none: see TrackLayoutSkewTable.
-    uint8_t  flags;            ///< FloppyMappingFlags: ID fields not checked.
+    uint8_t  skewTable;        ///< Sector skew table (1-based), 0 for none: see TrackLayoutSkewTable. Piece table
+                               ///< (1-based, not 0) when flags has kFloppyMappingPieces: see TrackLayoutPiece.
+    uint8_t  flags;            ///< FloppyMappingFlags.
     uint8_t  reserved[5];      ///< Must be 0.
 } TrackLayoutMapping;
 
@@ -122,6 +132,45 @@ typedef struct TrackLayoutSkewTable
     uint16_t reserved0;  ///< Must be 0.
     uint32_t reserved1;  ///< Must be 0.
 } TrackLayoutSkewTable;
+
+/**
+ * @struct TrackLayoutPieceTable
+ * @brief Header of a piece table: where the physical sectors of a Pieces mapping put their logical sectors. 8 bytes.
+ *
+ * Followed by `entries` TrackLayoutPiece, zero padded to a multiple of 2 entries. A mapping with the
+ * kFloppyMappingPieces flag names its table in TrackLayoutMapping.skewTable.
+ */
+typedef struct TrackLayoutPieceTable
+{
+    uint16_t entries;    ///< Number of pieces; 0 for a table number not used.
+    uint16_t reserved0;  ///< Must be 0.
+    uint32_t reserved1;  ///< Must be 0.
+} TrackLayoutPieceTable;
+
+/**
+ * @struct TrackLayoutPiece
+ * @brief One entry of a piece table. 12 bytes.
+ *
+ * Also the public type taken and returned by aaruf_set_floppy_piece_table() and aaruf_get_floppy_piece_table().
+ * Positions count the logical sectors of a cylinder of the mapping, sectorsPerTrack times its number of heads.
+ * A Sector piece says that the physical sector of ID sectorId and size code sizeCode, on physical head
+ * firstHead + head of every cylinder the mapping covers, holds the logical sectors at positions firstPosition to
+ * firstPosition + count - 1. Its size divided by the mapping's sectorSize is count. An Alias piece says that the
+ * positions firstPosition to firstPosition + count - 1 read the data of the positions source to source + count - 1 of
+ * the same cylinder, which Sector pieces hold; they have no physical sector. Positions no piece covers are logical
+ * sectors no physical sector holds.
+ */
+typedef struct TrackLayoutPiece
+{
+    uint8_t  kind;           ///< FloppyPieceKind.
+    uint8_t  head;           ///< Sector: physical head, relative to the mapping's firstHead. Alias: 0.
+    uint16_t sectorId;       ///< Sector: sector number (R) of the ID. Alias: 0.
+    uint8_t  sizeCode;       ///< Sector: size code (N) of the ID. Alias: 0.
+    uint8_t  reserved;       ///< Must be 0.
+    uint16_t firstPosition;  ///< First position, in the cylinder, of the logical sectors.
+    uint16_t count;          ///< Number of logical sectors.
+    uint16_t source;         ///< Alias: first position it reads. Sector: 0.
+} TrackLayoutPiece;
 
 /**
  * @struct TrackLayoutTrack

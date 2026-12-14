@@ -422,6 +422,12 @@ AARU_EXPORT int32_t AARU_CALL aaruf_read_sector(void *context, const uint64_t se
         return AARUF_ERROR_SECTOR_OUT_OF_BOUNDS;
     }
 
+    // An alias of a floppy piece table reads the logical sector it copies
+    uint64_t alias_source = 0;
+
+    if(!negative && track_layout_alias_source(ctx, sector_address, &alias_source))
+        return aaruf_read_sector(context, alias_source, false, data, length, sector_status);
+
     if(ctx->ddt_version == 1)
     {
         if(negative)
@@ -1599,6 +1605,12 @@ AARU_EXPORT int32_t AARU_CALL aaruf_read_sector_long(void *context, const uint64
         return AARUF_ERROR_SECTOR_OUT_OF_BOUNDS;
     }
 
+    // An alias of a floppy piece table reads the logical sector it copies
+    uint64_t alias_source = 0;
+
+    if(!negative && track_layout_alias_source(ctx, sector_address, &alias_source))
+        return aaruf_read_sector_long(context, alias_source, false, data, length, sector_status);
+
     uint64_t corrected_sector_address = sector_address;
 
     // Calculate positive or negative sector
@@ -2435,6 +2447,12 @@ AARU_EXPORT int32_t AARU_CALL aaruf_read_sector_tag(const void *context, const u
         TRACE("Exiting aaruf_read_sector_tag() = AARUF_ERROR_SECTOR_OUT_OF_BOUNDS");
         return AARUF_ERROR_SECTOR_OUT_OF_BOUNDS;
     }
+
+    // An alias of a floppy piece table has the tags of the logical sector it copies
+    uint64_t alias_source = 0;
+
+    if(!negative && track_layout_alias_source(ctx, sector_address, &alias_source))
+        return aaruf_read_sector_tag(context, alias_source, false, buffer, length, tag);
 
     uint64_t corrected_sector_address = sector_address;
 

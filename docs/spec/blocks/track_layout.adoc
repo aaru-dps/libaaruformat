@@ -24,9 +24,12 @@ Every physical sector with a data field has an address in the user data deduplic
 The mapping's flags can say that the ID cylinder or the ID head is not checked, or that the disk was double stepped, its ID cylinder then being half the physical track.
 . A sector whose address by rule 3 already belongs to an earlier sector of the same track is a twin of it: the next instance of that address in the twin sector table, in physical order.
 Twin #0 is the first sector in physical order, the one a controller finds first.
+A sector a piece table places has no twins: a second one of the same address takes rule 5.
 . Any other sector has the next loose overflow address: the overflow area of the deduplication table holds the addresses the overflow mappings give, then loose addresses in the order they were given.
 
 A sector with status `NotDumped` and no data exists on the medium but was not imaged: it takes its address, but its deduplication table entry stays not dumped.
+
+Under a `Pieces` mapping, rule 3 gives a sector the address of the first logical sector its piece holds, and the sector holds that many consecutive addresses (see <<Piece tables>>).
 
 ==== Address Mappings
 
@@ -52,6 +55,7 @@ A mapping's flags say which ID fields it does not check:
 | `0x01` | `AnyIdCylinder` | The ID cylinder of the sectors is not checked.
 | `0x02` | `AnyIdHead` | The ID head of the sectors is not checked.
 | `0x04` | `DoubleStep` | The disk was recorded on every other track, as a 40-track disk read in an 80-track drive: the mapping covers the tracks `firstCylinder`, `firstCylinder + 2`… up to `lastCylinder`, which must be on that step, and their ID cylinder is half the physical track. The tracks in between are not covered.
+| `0x08` | `Pieces` | The mapping gives addresses to logical sectors that its piece table, which `skewTable` names, places in the physical sectors of each cylinder (see <<Piece tables>>).
 |===
 In the `User` region the address is the sector address.
 In the `Overflow` region it is relative to the overflow area: the sector address is the number of user sectors plus the address.
@@ -62,9 +66,10 @@ A set of mappings is valid only if:
 
 * it has at most 255 mappings;
 * every mapping is well formed: `firstCylinder` ≤ `lastCylinder`, `lastCylinder - firstCylinder` even if double stepped, `firstHead` ≤ `lastHead`, `sectorsPerTrack` and `sectorSize` not 0, `firstSectorId + sectorsPerTrack - 1` ≤ 65535, a known region and order, `sizeCode` ≤ 7, known flags, reserved bytes 0, and addresses that fit in 64 bits;
-* no track, head and sector ID is spanned by two mappings, whatever their regions: a mapping with a skew table spans the IDs of all its entries, and a double stepped one only every other track;
+* no track, head and sector ID is spanned by two mappings, whatever their regions: a mapping with a skew table spans the IDs of all its entries, a `Pieces` mapping every sector ID of its tracks and heads, and a double stepped one only every other track;
 * within each region, the addresses form one run from 0, without gaps or overlaps;
-* a mapping that names a skew table names one that exists, with as many positions as the mapping has sectors per track, and the ID of its last entry is at most 65535.
+* a mapping that names a skew table names one that exists, with as many positions as the mapping has sectors per track, and the ID of its last entry is at most 65535;
+* a `Pieces` mapping is `Interleaved`, has `sizeCode` and `firstSectorId` 0, and names a piece table that exists and fits it (see <<Piece tables>>).
 
 The number of user sectors is the end of the `User` run, when there is one.
 The overflow area holds at least the `Overflow` run, followed by the loose addresses.
@@ -80,7 +85,8 @@ typedef struct TrackLayoutHeader
     uint8_t  mappings;     ///< Number of mappings.
     uint8_t  skewTables;   ///< Number of sector skew tables.
     uint32_t tracks;       ///< Number of tracks.
-    uint32_t reserved2;    ///< Reserved, must be 0.
+    uint8_t  pieceTables;  ///< Number of piece tables.
+    uint8_t  reserved3[3]; ///< Reserved, must be 0.
     uint64_t sectors;      ///< Number of sectors.
     uint64_t cmpLength;    ///< Compressed payload length, LZMA properties included.
     uint64_t length;       ///< Uncompressed payload length.
@@ -95,8 +101,12 @@ TrackLayoutMapping mappings[header.mappings];
 TrackLayoutTrack   tracks[header.tracks];    // sorted by head, track and subtrack
 TrackLayoutSector  sectors[header.sectors];  // each track's sectors in physical order
 // then header.skewTables sector skew tables, numbered from 1
+// then header.pieceTables piece tables, numbered from 1
 
-Every structure is packed, its fields are at naturally aligned offsets, and its size is a multiple of 8.
+Every structure is packed, its fields are at naturally aligned offsets, and its size is a multiple of 8, but for the 12 bytes of a piece, whose tables are padded to keep the next one aligned.
+
+`pieceTables` takes the first byte of what was a reserved 32-bit field, so a reader that does not know it reads it as 0, and then finds bytes after the skew tables it does not expect.
+A block with no piece tables is as it was before them.
 
 ===== Mappings
 
@@ -114,8 +124,8 @@ typedef struct TrackLayoutMapping
     uint8_t  region;           ///< 0 = User, 1 = Overflow.
     uint8_t  order;            ///< 0 = Interleaved, 1 = SidesSequential, 2 = SidesSerpentine.
     uint8_t  sizeCode;         ///< Expected size code (N) of the sectors.
-    uint8_t  skewTable;        ///< Sector skew table, from 1; 0 for none.
-    uint8_t  flags;            ///< ID fields not checked: 0x01 = cylinder, 0x02 = head.
+    uint8_t  skewTable;        ///< Skew table, from 1, 0 for none; piece table if Pieces.
+    uint8_t  flags;            ///< Mapping flags (see above).
     uint8_t  reserved[5];      ///< Reserved, must be 0.
 } TrackLayoutMapping;          // 32 bytes
 
@@ -131,6 +141,62 @@ typedef struct TrackLayoutSkewTable
 
 Entry `n` is the position in its track of sector ID `firstSectorId + n` of the mappings that use the table, or `0xFFFF`, a hole, for a sector ID the format does not have: some formats leave gaps among their sector IDs, as five sectors with IDs 1 to 4 and 9.
 The entries that are not holes are the table's positions, a permutation of `0` to their number minus 1.
+
+===== Piece tables
+
+Some formats, as IBM XDF, put sectors of several sizes on a track, some of them holding data of the other head's logical track, and their systems see the disk as a sequence of logical sectors of 512 bytes, each physical sector holding several consecutive ones.
+XDF also has logical sectors that are copies of others, as its second FAT reads as the first, and logical sectors no physical sector holds.
+
+A mapping with the `Pieces` flag gives addresses to those logical sectors:
+
+* `sectorSize` is the size of a logical sector, and `sectorsPerTrack` the logical sectors of a logical track;
+* a cylinder has `sectorsPerTrack × heads` logical sectors, its positions, where `heads` is `lastHead - firstHead + 1`;
+* position `p` of cylinder `c` has address `firstLba + ordinal(c) × sectorsPerTrack × heads + p`, `ordinal(c)` being the cylinder's index in the mapping, `(c - firstCylinder) / step`;
+* the mapping has as many addresses as any other, `cylinders × heads × sectorsPerTrack`;
+* its order is `Interleaved`, its `sizeCode` and `firstSectorId` are 0, and its `skewTable` names its piece table, never 0.
+
+[source,c]
+typedef struct TrackLayoutPieceTable
+{
+    uint16_t entries;    ///< Number of pieces; 0 for a table number not used.
+    uint16_t reserved0;  ///< Reserved, must be 0.
+    uint32_t reserved1;  ///< Reserved, must be 0.
+} TrackLayoutPieceTable;  // 8 bytes, followed by TrackLayoutPiece pieces[entries], zero padded to a multiple of 2 entries
+
+[source,c]
+typedef struct TrackLayoutPiece
+{
+    uint8_t  kind;           ///< 0 = Sector, 1 = Alias.
+    uint8_t  head;           ///< Sector: physical head, relative to the mapping's firstHead. Alias: 0.
+    uint16_t sectorId;       ///< Sector: sector number (R) of the ID. Alias: 0.
+    uint8_t  sizeCode;       ///< Sector: size code (N) of the ID. Alias: 0.
+    uint8_t  reserved;       ///< Reserved, must be 0.
+    uint16_t firstPosition;  ///< First position of the piece in the cylinder.
+    uint16_t count;          ///< Number of logical sectors.
+    uint16_t source;         ///< Alias: first position it reads. Sector: 0.
+} TrackLayoutPiece;          // 12 bytes
+
+A `Sector` piece says that the sector of ID `sectorId` and size code `sizeCode`, on physical head `firstHead + head` of every cylinder the mapping covers, holds positions `firstPosition` to `firstPosition + count - 1`.
+Its data, `128 << sizeCode` bytes, is `count` logical sectors, the positions', in order.
+An `Alias` piece says that positions `firstPosition` to `firstPosition + count - 1` read the data of positions `source` to `source + count - 1` of the same cylinder.
+A position no piece covers has an address that no physical sector holds: it is never dumped.
+
+A piece table is valid only if:
+
+* it has at least one piece, and every piece a known kind, a `count` not 0, the fields its kind does not use and the reserved byte 0, positions and sources up to 65535, and a `sizeCode` up to 7;
+* no position is covered by two pieces;
+* no two `Sector` pieces have the same head and sector ID;
+* every position an alias reads is covered by a `Sector` piece, not by an alias nor by nothing;
+* for every mapping that names it, every position, its own and those an alias reads, is less than `sectorsPerTrack × heads`, every head is less than `heads`, and every `Sector` piece's `count × sectorSize` is exactly `128 << sizeCode`.
+
+A sector of subtrack 0 on physical head `h` of a track the mapping covers, whose ID cylinder and head pass the checks the mapping's flags ask for, and whose ID sector number and size code are a `Sector` piece's of head `h - firstHead`, has the address of the piece's first position.
+The other `count - 1` addresses are its too: its data is split among them, each with its status, and its record keeps only the first.
+The data of the physical sector is its logical sectors joined; its status is theirs when they all have the same one, `Errored` when they differ (as when some were written by address), and `NotDumped`, with no data, when none was dumped.
+A sector of the track no piece names, or a second one of the same piece, has a loose overflow address.
+
+Reading an alias address by address reads its source, data, status and tags.
+Writing an alias address by address is refused: it has no physical sector.
+An address of a `Sector` piece written by address gives that physical sector a record, once, at its first address.
 
 ===== Tracks
 

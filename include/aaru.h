@@ -1204,8 +1204,18 @@ typedef enum
     kFloppyMappingNone          = 0x00,  ///< ID cylinder and head must be the physical ones
     kFloppyMappingAnyIdCylinder = 0x01,  ///< The ID cylinder is not checked
     kFloppyMappingAnyIdHead     = 0x02,  ///< The ID head is not checked
-    kFloppyMappingDoubleStep    = 0x04   ///< Every other physical track, from the first; ID cylinder = track / 2
+    kFloppyMappingDoubleStep    = 0x04,  ///< Every other physical track, from the first; ID cylinder = track / 2
+    kFloppyMappingPieces        = 0x08   ///< Logical sectors placed by a piece table (skewTable names it)
 } FloppyMappingFlags;
+
+/** \enum FloppyPieceKind
+ *  \brief Kind of an entry of a floppy piece table (TrackLayoutPiece). Stored as uint8_t.
+ */
+typedef enum
+{
+    kFloppyPieceSector = 0,  ///< A physical sector holding consecutive logical sectors
+    kFloppyPieceAlias  = 1   ///< Logical sectors that read the data of others of the same cylinder
+} FloppyPieceKind;
 
 /** \enum FloppyAddressKind
  *  \brief Kind of address a physical floppy sector has. Stored as uint8_t.

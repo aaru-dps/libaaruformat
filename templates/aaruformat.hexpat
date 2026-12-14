@@ -1347,7 +1347,14 @@ bitfield FloppyMappingFlags
     anyIdCylinder : 1;
     anyIdHead     : 1;
     doubleStep    : 1;
-    reserved      : 5;
+    pieces        : 1;
+    reserved      : 4;
+};
+
+enum FloppyPieceKind : u8
+{
+    Sector = 0,
+    Alias  = 1
 };
 
 bitfield FloppyTrackFlags
@@ -1401,6 +1408,26 @@ struct TrackLayoutSkewTable
     u16 positions[(entries + 3) & ~3];
 };
 
+struct TrackLayoutPiece
+{
+    FloppyPieceKind kind;
+    u8              head;
+    type::Hex<u16>  sectorId;
+    u8              sizeCode;
+    u8              reserved;
+    u16             firstPosition;
+    u16             count;
+    u16             source;
+};
+
+struct TrackLayoutPieceTable
+{
+    u16              entries;
+    u16              reserved0;
+    u32              reserved1;
+    TrackLayoutPiece pieces[(entries + 1) & ~1];
+};
+
 struct TrackLayoutTrack
 {
     u64              firstSector;
@@ -1441,7 +1468,8 @@ struct TrackLayoutBlock
     u8              mappings;
     u8              skewTables;
     u32             tracks;
-    u32             reserved2;
+    u8              pieceTables;
+    u8              reserved3[3];
     u64             sectors;
     type::Size<u64> cmpLength;
     type::Size<u64> length;
@@ -1454,6 +1482,7 @@ struct TrackLayoutBlock
         TrackLayoutTrack   trackEntries[tracks];
         TrackLayoutSector  sectorEntries[sectors];
         TrackLayoutSkewTable skewTableEntries[skewTables];
+        TrackLayoutPieceTable pieceTableEntries[pieceTables];
     }
     else
         u8 payload[cmpLength];

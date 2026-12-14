@@ -147,6 +147,8 @@ bool track_layout_mapping_location(const TrackLayoutMapping *mapping, const uint
 const uint16_t *track_layout_mapping_skew(const aaruformat_context *ctx, const TrackLayoutMapping *mapping,
                                           uint16_t *entries);
 uint32_t        track_layout_nominal_size(const aaruformat_context *ctx, uint64_t sector_address, bool negative);
+bool            track_layout_alias_source(const aaruformat_context *ctx, uint64_t sector_address, uint64_t *source);
+bool            track_layout_unwritable(const aaruformat_context *ctx, uint64_t sector_address);
 
 /** Widest floppy tag record: a 16-bit length and a tag of up to 65535 bytes. */
 #define FLOPPY_TAG_MAX_RECORD (UINT16_MAX + 2U)
