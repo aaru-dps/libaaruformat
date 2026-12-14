@@ -282,6 +282,7 @@ An unformatted track has an entry with the `Unformatted` flag and no sectors.
 |0x0008 |`LongTrack` |The track is longer than the nominal one.
 |0x0010 |`LogicalOrder` |The sectors are sorted by ID because their physical order is unknown (a track written from sector data only).
 |0x0020 |`HardSectored` |Sectors are located by sector holes, not by address marks.
+|0x0040 |`Inverted` |The sector data is recorded inverted on the medium (Atari 8-bit). The image stores it as the system reads it, inverted back; the checks of its fields were computed on the bytes as recorded, and a writer inverts the data again before recording it.
 |===
 
 ===== Sectors

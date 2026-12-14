@@ -1160,7 +1160,8 @@ typedef enum
     kFloppyTrackMapped       = 0x0004,  ///< Every sector has its canonical address: none is a twin or in loose overflow
     kFloppyTrackLongTrack    = 0x0008,  ///< The track is longer than the nominal one (protection)
     kFloppyTrackLogicalOrder = 0x0010,  ///< Sectors are sorted by ID because their physical order is unknown
-    kFloppyTrackHardSectored = 0x0020   ///< Sectors are located by sector holes, not by address marks
+    kFloppyTrackHardSectored = 0x0020,  ///< Sectors are located by sector holes, not by address marks
+    kFloppyTrackInverted     = 0x0040   ///< The sector data is inverted on the medium: it is stored as the system reads it
 } FloppyTrackFlags;
 
 /** \enum FloppySectorFlags
