@@ -262,10 +262,15 @@ static bool tl_mapping_covers_track(const TrackLayoutMapping *mapping, const uin
     return !(mapping->flags & kFloppyMappingDoubleStep) || (track - mapping->firstCylinder) % 2 == 0;
 }
 
-/** Cylinder the ID fields of a physical track a mapping covers give: the track, or half of it, double stepped. */
+/**
+ * Cylinder the ID fields of a physical track a mapping covers give: the track, or half of it, double stepped; one more
+ * when the system counts its tracks from 1.
+ */
 static uint16_t tl_mapping_id_cylinder(const TrackLayoutMapping *mapping, const uint16_t track)
 {
-    return mapping->flags & kFloppyMappingDoubleStep ? (uint16_t)(track / 2) : track;
+    const uint16_t cylinder = mapping->flags & kFloppyMappingDoubleStep ? (uint16_t)(track / 2) : track;
+
+    return mapping->flags & kFloppyMappingIdCylinderFromOne ? (uint16_t)(cylinder + 1) : cylinder;
 }
 
 /** Number of tracks a mapping covers. */
@@ -704,7 +709,7 @@ static bool tl_mapping_well_formed(const TrackLayoutMapping *mapping)
     if(mapping->sizeCode > (tl_mapping_stream(mapping) ? 8 : 7)) return false;
 
     if(mapping->flags & ~(kFloppyMappingAnyIdCylinder | kFloppyMappingAnyIdHead | kFloppyMappingDoubleStep |
-                          kFloppyMappingPieces | kFloppyMappingStream))
+                          kFloppyMappingPieces | kFloppyMappingStream | kFloppyMappingIdCylinderFromOne))
         return false;
 
     // A Stream mapping takes from each track's stream sector, one sector ID, at least a byte and at most all of it,

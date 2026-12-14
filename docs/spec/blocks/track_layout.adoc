@@ -58,6 +58,7 @@ A mapping's flags say which ID fields it does not check:
 | `0x04` | `DoubleStep` | The disk was recorded on every other track, as a 40-track disk read in an 80-track drive: the mapping covers the tracks `firstCylinder`, `firstCylinder + 2`… up to `lastCylinder`, which must be on that step, and their ID cylinder is half the physical track. The tracks in between are not covered.
 | `0x08` | `Pieces` | The mapping gives addresses to logical sectors that its piece table, which `skewTable` names, places in the physical sectors of each cylinder (see <<Piece tables>>).
 | `0x10` | `Stream` | The mapping cuts logical sectors from a byte stream made of the start of one sector of each track; `skewTable` is the stream's number (see <<Byte streams>>).
+| `0x20` | `IdCylinderFromOne` | The ID cylinder of the sectors counts from 1: it is the physical track plus one, or half the physical track plus one when double stepped (Commodore drives number their tracks from 1).
 |===
 In the `User` region the address is the sector address.
 In the `Overflow` region it is relative to the overflow area: the sector address is the number of user sectors plus the address.

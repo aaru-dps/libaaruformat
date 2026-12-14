@@ -1207,12 +1207,13 @@ typedef enum
  */
 typedef enum
 {
-    kFloppyMappingNone          = 0x00,  ///< ID cylinder and head must be the physical ones
-    kFloppyMappingAnyIdCylinder = 0x01,  ///< The ID cylinder is not checked
-    kFloppyMappingAnyIdHead     = 0x02,  ///< The ID head is not checked
-    kFloppyMappingDoubleStep    = 0x04,  ///< Every other physical track, from the first; ID cylinder = track / 2
-    kFloppyMappingPieces        = 0x08,  ///< Logical sectors placed by a piece table (skewTable names it)
-    kFloppyMappingStream        = 0x10   ///< Logical sectors cut from a byte stream (skewTable is its number)
+    kFloppyMappingNone              = 0x00,  ///< ID cylinder and head must be the physical ones
+    kFloppyMappingAnyIdCylinder     = 0x01,  ///< The ID cylinder is not checked
+    kFloppyMappingAnyIdHead         = 0x02,  ///< The ID head is not checked
+    kFloppyMappingDoubleStep        = 0x04,  ///< Every other physical track, from the first; ID cylinder = track / 2
+    kFloppyMappingPieces            = 0x08,  ///< Logical sectors placed by a piece table (skewTable names it)
+    kFloppyMappingStream            = 0x10,  ///< Logical sectors cut from a byte stream (skewTable is its number)
+    kFloppyMappingIdCylinderFromOne = 0x20  ///< The ID cylinder counts from 1: the physical one plus one (Commodore)
 } FloppyMappingFlags;
 
 /** \enum FloppyPieceKind
