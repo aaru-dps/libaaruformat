@@ -65,8 +65,12 @@ TL_CHECK(header_piece_tables, offsetof(TrackLayoutHeader, pieceTables) == 12);
 TL_CHECK(header_sectors, offsetof(TrackLayoutHeader, sectors) == 16);
 TL_CHECK(piece_table_size, sizeof(TrackLayoutPieceTable) == 8);
 TL_CHECK(piece_size, sizeof(TrackLayoutPiece) == 12);
+TL_CHECK(piece_skip, offsetof(TrackLayoutPiece, skip) == 5);
 TL_CHECK(piece_first_position, offsetof(TrackLayoutPiece, firstPosition) == 6);
 TL_CHECK(piece_source, offsetof(TrackLayoutPiece, source) == 10);
+TL_CHECK(header_filler_tables, offsetof(TrackLayoutHeader, fillerTables) == 13);
+TL_CHECK(filler_table_size, sizeof(TrackLayoutFillerTable) == 8);
+TL_CHECK(filler_size, sizeof(TrackLayoutFiller) == 16);
 
 /* ------------------------------------------------------------------------------------------------------------------ */
 /* In-memory store                                                                                                    */
@@ -139,10 +143,59 @@ static void track_layout_free_entry(TrackLayoutTrackEntry *entry)
     free(entry);
 }
 
+/** Frees a hash of filler links. */
+static void tl_free_fillers(TrackLayoutFillerEntry **fillers)
+{
+    TrackLayoutFillerEntry *link = NULL;
+    TrackLayoutFillerEntry *tmp  = NULL;
+
+    HASH_ITER(hh, *fillers, link, tmp)
+    {
+        HASH_DEL(*fillers, link);
+        free(link);
+    }
+
+    *fillers = NULL;
+}
+
+/** Internal DDT index of the loose address holding a sector's filler, by its record's index; UINT64_MAX if none. */
+static uint64_t tl_filler_of(const aaruformat_context *ctx, const uint64_t sector)
+{
+    TrackLayoutFillerEntry *link = NULL;
+
+    HASH_FIND(hh, ctx->floppy_fillers, &sector, sizeof(sector), link);
+
+    return link == NULL ? UINT64_MAX : link->filler;
+}
+
+/** Links a sector, by its record's index, to the loose address holding its filler, replacing any earlier link. */
+static bool tl_set_filler(aaruformat_context *ctx, const uint64_t sector, const uint64_t filler)
+{
+    TrackLayoutFillerEntry *link = NULL;
+
+    HASH_FIND(hh, ctx->floppy_fillers, &sector, sizeof(sector), link);
+
+    if(link == NULL)
+    {
+        link = calloc(1, sizeof(TrackLayoutFillerEntry));
+
+        if(link == NULL) return false;
+
+        link->sector = sector;
+        HASH_ADD(hh, ctx->floppy_fillers, sector, sizeof(link->sector), link);
+    }
+
+    link->filler            = filler;
+    ctx->dirty_track_layout = true;
+    return true;
+}
+
 /** Frees the whole track layout and the mappings. */
 void free_track_layout(aaruformat_context *ctx)
 {
     if(ctx == NULL) return;
+
+    tl_free_fillers(&ctx->floppy_fillers);
 
     TrackLayoutTrackEntry *entry = NULL;
     TrackLayoutTrackEntry *tmp   = NULL;
@@ -461,7 +514,7 @@ static const TrackLayoutPiece *tl_sorted_piece_at(const TrackLayoutPiece *sorted
 
 /**
  * True if a piece table is valid on its own, whatever mapping uses it: at least one piece, known kinds, the fields a
- * kind does not use and the reserved byte 0, counts not 0, positions and sources that fit in 16 bits, size codes up
+ * kind does not use 0 (an alias skips nothing), counts not 0, positions and sources that fit in 16 bits, size codes up
  * to 7, no position held by two pieces, no two Sector pieces of the same head and sector ID, and every position an
  * Alias reads held by a Sector piece.
  */
@@ -473,7 +526,7 @@ static bool tl_valid_piece_table(const TrackLayoutPiece *pieces, const uint32_t 
     {
         const TrackLayoutPiece *piece = &pieces[i];
 
-        if(piece->count == 0 || piece->reserved != 0) return false;
+        if(piece->count == 0) return false;
         if((uint32_t)piece->firstPosition + piece->count - 1 > 0xFFFF) return false;
 
         switch(piece->kind)
@@ -482,7 +535,7 @@ static bool tl_valid_piece_table(const TrackLayoutPiece *pieces, const uint32_t 
                 if(piece->sizeCode > 7 || piece->source != 0) return false;
                 break;
             case kFloppyPieceAlias:
-                if(piece->head != 0 || piece->sectorId != 0 || piece->sizeCode != 0) return false;
+                if(piece->head != 0 || piece->sectorId != 0 || piece->sizeCode != 0 || piece->skip != 0) return false;
                 if((uint32_t)piece->source + piece->count - 1 > 0xFFFF) return false;
                 break;
             default:
@@ -547,7 +600,7 @@ static bool tl_valid_piece_table(const TrackLayoutPiece *pieces, const uint32_t 
 /**
  * True if a piece table fits a Pieces mapping that names it: every position, its own and the ones an alias reads, in
  * a cylinder of the mapping; every head one of the mapping's; and every physical sector, of 128 << sizeCode bytes,
- * exactly as many logical sectors of the mapping as its count.
+ * exactly as many logical sectors of the mapping as its skip and count together.
  */
 static bool tl_pieces_fit_mapping(const TrackLayoutMapping *mapping, const TrackLayoutPiece *pieces,
                                   const uint32_t entries)
@@ -568,7 +621,7 @@ static bool tl_pieces_fit_mapping(const TrackLayoutMapping *mapping, const Track
         }
 
         if(piece->head >= heads) return false;
-        if((uint64_t)piece->count * mapping->sectorSize != 128ULL << piece->sizeCode) return false;
+        if(((uint64_t)piece->skip + piece->count) * mapping->sectorSize != 128ULL << piece->sizeCode) return false;
     }
 
     return true;
@@ -1005,7 +1058,7 @@ AARU_EXPORT int32_t AARU_CALL aaruf_get_floppy_skew_table(const void *context, c
 /**
  * @brief Sets a piece table, for mappings with the kFloppyMappingPieces flag.
  *
- * Formats such as IBM XDF put sectors of several sizes on a track, some of them holding logical sectors of the
+ * Formats such as IBM XDF or 2M put sectors of several sizes on a track, some of them holding logical sectors of the
  * other head's logical track, and their systems see the disk as a sequence of logical sectors (LBAs), each physical
  * sector holding several consecutive ones. A Pieces mapping gives addresses to those logical sectors, and its piece
  * table (TrackLayoutMapping.skewTable) says which physical sector of every cylinder holds each of them: a Sector
@@ -1013,14 +1066,19 @@ AARU_EXPORT int32_t AARU_CALL aaruf_get_floppy_skew_table(const void *context, c
  * positions of the cylinder; an Alias piece makes positions read the data of others of the same cylinder, as the
  * second FAT of XDF reads as the first; positions no piece covers have no physical sector.
  *
+ * A Sector piece may skip logical sectors at the start of its physical sector, as 2M does where the position the
+ * start of a sector would hold is an alias: those bytes, the filler, belong to no address of the mapping, and are kept
+ * whole at a loose overflow address of the sector's track, which the track layout block's filler table links to the
+ * sector, so the physical sector reads back as it was written.
+ *
  * The table is rejected without changing anything unless every piece has a known kind, the fields its kind does not
- * use and its reserved byte 0, a count not 0, positions and sources that fit in 16 bits and a size code up to 7; no
+ * use 0 (an alias skips nothing), a count not 0, positions and sources that fit in 16 bits and a size code up to 7; no
  * position is held by two pieces; no two Sector pieces name the same head and sector ID; and every position an alias
  * reads is held by a Sector piece. A mapping that names the table must also hold every position of it in a cylinder
  * (sectorsPerTrack times its heads), every head among its own, and a whole number of its logical sectors in each
- * physical sector, as many as the piece's count: replacing a table those mappings would refuse is rejected too. Like
- * the skew tables, piece tables can only be set before any sector is written, and setting the same table again is
- * accepted at any time. Set the tables before the mappings that use them.
+ * physical sector, as many as the piece's skip and count together: replacing a table those mappings would refuse is
+ * rejected too. Like the skew tables, piece tables can only be set before any sector is written, and setting the same
+ * table again is accepted at any time. Set the tables before the mappings that use them.
  *
  * @param context Image context, in write mode.
  * @param table Table number, 1 to 255.
@@ -1141,11 +1199,12 @@ static uint64_t tl_index_of_address(const aaruformat_context *ctx, const uint64_
 typedef struct
 {
     uint32_t count;  ///< Logical sectors (consecutive addresses) it holds; 0 for a sector that is no piece's.
+    uint32_t skip;   ///< Logical sectors of filler at the start of its data, kept at a loose address of their own.
     uint32_t size;   ///< Bytes of each logical sector.
 } TlPieceSpan;
 
-/** Bytes of data of a physical sector a piece table places: its logical sectors. */
-static uint64_t tl_span_length(const TlPieceSpan *span) { return (uint64_t)span->count * span->size; }
+/** Bytes of data of a physical sector a piece table places: its filler and its logical sectors. */
+static uint64_t tl_span_length(const TlPieceSpan *span) { return ((uint64_t)span->skip + span->count) * span->size; }
 
 /** Where an address of the ordinary API is under a Pieces mapping. */
 typedef struct
@@ -1251,6 +1310,7 @@ static bool tl_record_span(const aaruformat_context *ctx, const uint32_t head, c
         return false;
 
     span->count = piece->count;
+    span->skip  = piece->skip;
     span->size  = location.mapping->sectorSize;
     return true;
 }
@@ -1301,6 +1361,7 @@ static bool tl_canonical_address(const aaruformat_context *ctx, const uint32_t h
 
             relative    = mapping->firstLba + cylinder * tl_mapping_positions(mapping) + piece->firstPosition;
             span->count = piece->count;
+            span->skip  = piece->skip;
             span->size  = mapping->sectorSize;
             *address = mapping->region == kFloppyMappingRegionOverflow ? ctx->image_info.Sectors + relative : relative;
             return true;
@@ -1371,9 +1432,23 @@ static int32_t tl_release_track(aaruformat_context *ctx, TrackLayoutTrackEntry *
 
         if(sector->ddtIndex == UINT64_MAX || sector->twinIndex != 0) continue;
 
-        // A sector a piece table places holds several addresses
+        // A sector a piece table places holds several addresses, and its filler one more, which stays the track's
         TlPieceSpan    span;
         const uint32_t addresses = tl_record_span(ctx, entry->info.head, sector, &span) ? span.count : 1;
+        const uint64_t filler    = tl_filler_of(ctx, sector->ddtIndex);
+
+        if(filler != UINT64_MAX)
+        {
+            TrackLayoutFillerEntry *link  = NULL;
+            uint64_t                empty = 0;
+
+            HASH_FIND(hh, ctx->floppy_fillers, &sector->ddtIndex, sizeof(uint64_t), link);
+            HASH_DEL(ctx->floppy_fillers, link);
+            free(link);
+
+            if(!set_ddt_entry_v2(ctx, tl_address_of_index(ctx, filler), false, 0, 0, SectorStatusNotDumped, &empty))
+                return AARUF_ERROR_CANNOT_SET_DDT_ENTRY;
+        }
 
         for(uint32_t k = 0; k < addresses; k++)
         {
@@ -1425,17 +1500,30 @@ static int32_t tl_write_sector_data(aaruformat_context *ctx, const uint64_t addr
 }
 
 /**
- * Writes the data of a physical sector a piece table places: each of its logical sectors to its address, with the
+ * Writes the data of a physical sector a piece table places: each of its logical sectors to its address, and the
+ * filler it skips, if any, to the loose address filler (an ordinary API address), linked to the sector; all with the
  * sector's status. Long writes take it the same way: the long form of such a sector is its data, anything else of it
  * (address marks, CRCs) being floppy tags of its first address.
  */
 static int32_t tl_write_pieces(aaruformat_context *ctx, const uint64_t address, const TlPieceSpan *span,
-                               const uint8_t *data, const uint8_t status)
+                               const uint64_t filler, const uint8_t *data, const uint8_t status)
 {
     int32_t res = AARUF_STATUS_OK;
 
+    if(span->skip > 0)
+    {
+        if(filler == UINT64_MAX) return AARUF_ERROR_REACHED_UNREACHABLE_CODE;
+
+        res = tl_write_sector_data(ctx, filler, 0, false, data, status, span->skip * span->size);
+
+        if(res == AARUF_STATUS_OK &&
+           !tl_set_filler(ctx, tl_index_of_address(ctx, address), tl_index_of_address(ctx, filler)))
+            res = AARUF_ERROR_NOT_ENOUGH_MEMORY;
+    }
+
     for(uint32_t k = 0; k < span->count && res == AARUF_STATUS_OK; k++)
-        res = tl_write_sector_data(ctx, address + k, 0, false, data + (uint64_t)k * span->size, status, span->size);
+        res = tl_write_sector_data(ctx, address + k, 0, false, data + ((uint64_t)span->skip + k) * span->size, status,
+                                   span->size);
 
     return res;
 }
@@ -1526,6 +1614,19 @@ static int32_t tl_write_track(aaruformat_context *ctx, const FloppyTrackInfo *in
         return AARUF_ERROR_NOT_ENOUGH_MEMORY;
     }
 
+    uint64_t *fillers = malloc((count == 0 ? 1 : count) * sizeof(uint64_t));
+
+    if(fillers == NULL)
+    {
+        free(addresses);
+        free(twins);
+        free(loose);
+        free(spans);
+        return AARUF_ERROR_NOT_ENOUGH_MEMORY;
+    }
+
+    for(size_t i = 0; i < count; i++) fillers[i] = UINT64_MAX;
+
     uint32_t loose_needed = 0;
     bool     mapped       = true;
 
@@ -1563,9 +1664,15 @@ static int32_t tl_write_track(aaruformat_context *ctx, const FloppyTrackInfo *in
 
         if(twins[i] > 0) mapped = false;
 
-        // The data of a sector a piece table places is all of its logical sectors
+        // The data of a sector a piece table places is all of its logical sectors, and its filler, which takes a
+        // loose address of its own
         if(spans[i].count > 0 && sectors[i].length != 0 && sectors[i].length != tl_span_length(&spans[i]))
             res = AARUF_ERROR_INCORRECT_DATA_SIZE;
+        else if(spans[i].skip > 0 && sectors[i].length != 0)
+        {
+            fillers[i] = 0;
+            loose_needed++;
+        }
     }
 
     // Nothing has changed yet: the track's sectors are released only once the new ones are known to be right
@@ -1577,6 +1684,7 @@ static int32_t tl_write_track(aaruformat_context *ctx, const FloppyTrackInfo *in
         free(twins);
         free(loose);
         free(spans);
+        free(fillers);
         return res;
     }
 
@@ -1601,11 +1709,14 @@ static int32_t tl_write_track(aaruformat_context *ctx, const FloppyTrackInfo *in
 
         for(size_t i = 0; i < count; i++)
         {
-            if(!loose[i]) continue;
+            if(!loose[i] && fillers[i] == UINT64_MAX) continue;
 
             const uint64_t index = taken < reused ? entry->loose[taken] : next++;
 
-            addresses[i] = ctx->image_info.Sectors + index;
+            if(loose[i])
+                addresses[i] = ctx->image_info.Sectors + index;
+            else
+                fillers[i] = ctx->image_info.Sectors + index;
 
             if(taken >= reused && !tl_own_loose(entry, index))
             {
@@ -1633,7 +1744,7 @@ static int32_t tl_write_track(aaruformat_context *ctx, const FloppyTrackInfo *in
         }
 
         if(spans[i].count > 0)
-            res = tl_write_pieces(ctx, addresses[i], &spans[i], data + sector->offset, sector->status);
+            res = tl_write_pieces(ctx, addresses[i], &spans[i], fillers[i], data + sector->offset, sector->status);
         else
             res = tl_write_sector_data(ctx, addresses[i], twins[i], long_sectors, data + sector->offset,
                                        sector->status, sector->length);
@@ -1679,6 +1790,7 @@ static int32_t tl_write_track(aaruformat_context *ctx, const FloppyTrackInfo *in
     free(twins);
     free(loose);
     free(spans);
+    free(fillers);
 
     return res;
 }
@@ -1802,9 +1914,19 @@ static int32_t tl_write_sector(aaruformat_context *ctx, const uint32_t head, con
         if(record->ddtIndex != UINT64_MAX && length > 0)
         {
             const uint64_t address = tl_address_of_index(ctx, record->ddtIndex);
-            const int32_t  res     = pieces ? tl_write_pieces(ctx, address, &span, data, sector.status)
-                                            : tl_write_sector_data(ctx, address, record->twinIndex, long_sector, data,
-                                                                   sector.status, length);
+            uint64_t       filler  = tl_filler_of(ctx, record->ddtIndex);
+            int32_t        res     = AARUF_STATUS_OK;
+
+            // A sector written by address has no filler yet
+            if(filler != UINT64_MAX)
+                filler = tl_address_of_index(ctx, filler);
+            else if(pieces && span.skip > 0)
+                res = tl_new_loose(ctx, entry, &filler);
+
+            if(res == AARUF_STATUS_OK)
+                res = pieces ? tl_write_pieces(ctx, address, &span, filler, data, sector.status)
+                             : tl_write_sector_data(ctx, address, record->twinIndex, long_sector, data, sector.status,
+                                                    length);
 
             if(res != AARUF_STATUS_OK) return res;
         }
@@ -1864,8 +1986,18 @@ static int32_t tl_write_sector(aaruformat_context *ctx, const uint32_t head, con
             if(res != AARUF_STATUS_OK) return res;
         }
 
+        // The filler of a sector a piece table places takes a loose address of its own
+        uint64_t filler = UINT64_MAX;
+
+        if(length > 0 && span.skip > 0)
+        {
+            res = tl_new_loose(ctx, entry, &filler);
+
+            if(res != AARUF_STATUS_OK) return res;
+        }
+
         if(length > 0 && span.count > 0)
-            res = tl_write_pieces(ctx, address, &span, data, sector.status);
+            res = tl_write_pieces(ctx, address, &span, filler, data, sector.status);
         else if(length > 0)
             res = tl_write_sector_data(ctx, address, twin, long_sector, data, sector.status, length);
         else
@@ -2215,8 +2347,8 @@ static int32_t tl_read_sector_data(aaruformat_context *ctx, const uint64_t addre
 
 /**
  * Length and status of a physical sector a piece table places, from its logical sectors: not dumped, with length 0,
- * when none of them is dumped; otherwise all of its data, with their status when they all have the same one, or
- * Errored when they differ (as when some were written by address and others not).
+ * when none of them is dumped; otherwise all of its data, filler included, with their status when they all have the
+ * same one, or Errored when they differ (as when some were written by address and others not).
  */
 static int32_t tl_pieces_info(aaruformat_context *ctx, const uint64_t address, const TlPieceSpan *span,
                               FloppySectorInfo *info)
@@ -2250,13 +2382,34 @@ static int32_t tl_pieces_info(aaruformat_context *ctx, const uint64_t address, c
 }
 
 /**
- * Reads the data of a physical sector a piece table places: its logical sectors. What was not dumped reads as zeros.
+ * Reads the data of a physical sector a piece table places: its filler, from the loose address linked to it, then its
+ * logical sectors. What was not dumped reads as zeros: so does the filler of a sector only written by address, which
+ * never had one.
  */
 static int32_t tl_read_pieces(aaruformat_context *ctx, const uint64_t address, const TlPieceSpan *span, uint8_t *data)
 {
+    const uint64_t filler = tl_filler_of(ctx, tl_index_of_address(ctx, address));
+    const uint32_t skip   = span->skip * span->size;
+
+    memset(data, 0, skip);
+
+    if(skip > 0 && filler != UINT64_MAX)
+    {
+        uint32_t      length = skip;
+        uint8_t       status = SectorStatusNotDumped;
+        const int32_t res    = aaruf_read_sector(ctx, tl_address_of_index(ctx, filler), false, data, &length, &status);
+
+        if(res == AARUF_STATUS_SECTOR_NOT_DUMPED)
+            memset(data, 0, skip);
+        else if(res != AARUF_STATUS_OK)
+            return res;
+        else if(length != skip)
+            return AARUF_ERROR_INCORRECT_DATA_SIZE;
+    }
+
     for(uint32_t k = 0; k < span->count; k++)
     {
-        uint8_t       *piece  = data + (uint64_t)k * span->size;
+        uint8_t       *piece  = data + ((uint64_t)span->skip + k) * span->size;
         uint32_t       length = span->size;
         uint8_t        status = SectorStatusNotDumped;
         const int32_t  res    = aaruf_read_sector(ctx, address + k, false, piece, &length, &status);
@@ -2866,6 +3019,11 @@ int32_t write_track_layout(aaruformat_context *ctx)
         skew_size += sizeof(TrackLayoutPieceTable) +
                      ((ctx->floppy_piece_entries[i] + 1u) & ~1u) * sizeof(TrackLayoutPiece);
 
+    // The filler table, after them, only when there are fillers: blocks without them stay as they were
+    const uint32_t filler_count = HASH_COUNT(ctx->floppy_fillers);
+
+    if(filler_count > 0) skew_size += sizeof(TrackLayoutFillerTable) + filler_count * sizeof(TrackLayoutFiller);
+
     if(track_count == 0 && ctx->floppy_mapping_count == 0)
     {
         ctx->header.featureCompatibleRo &= ~(uint64_t)AARU_FEATURE_ROCOMPAT_TRACK_LAYOUT;
@@ -2950,12 +3108,34 @@ int32_t write_track_layout(aaruformat_context *ctx)
         skew += ((table.entries + 1u) & ~1u) * sizeof(TrackLayoutPiece);
     }
 
+    if(filler_count > 0)
+    {
+        TrackLayoutFillerTable table;
+        memset(&table, 0, sizeof(table));
+        table.entries = filler_count;
+        memcpy(skew, &table, sizeof(table));
+        skew += sizeof(table);
+
+        TrackLayoutFillerEntry *link = NULL;
+        TrackLayoutFillerEntry *tmp  = NULL;
+
+        HASH_ITER(hh, ctx->floppy_fillers, link, tmp)
+        {
+            TrackLayoutFiller filler;
+            filler.sector = link->sector;
+            filler.filler = link->filler;
+            memcpy(skew, &filler, sizeof(filler));
+            skew += sizeof(filler);
+        }
+    }
+
     TrackLayoutHeader header;
     memset(&header, 0, sizeof(TrackLayoutHeader));
     header.identifier = TrackLayoutBlock;
     header.mappings   = ctx->floppy_mapping_count;
     header.skewTables  = skew_tables;
     header.pieceTables  = piece_tables;
+    header.fillerTables = filler_count > 0 ? 1 : 0;
     header.tracks     = track_count;
     header.sectors    = sector_count;
     header.length     = payload_size;
@@ -3055,6 +3235,7 @@ typedef struct
     uint16_t               skew_entries[255];
     TrackLayoutPiece      *piece_tables[255];
     uint16_t               piece_entries[255];
+    TrackLayoutFillerEntry *fillers;
 } TrackLayoutLoaded;
 
 static void tl_free_loaded(TrackLayoutLoaded *loaded)
@@ -3069,6 +3250,7 @@ static void tl_free_loaded(TrackLayoutLoaded *loaded)
     }
 
     free(loaded->mappings);
+    tl_free_fillers(&loaded->fillers);
 
     for(int i = 0; i < 255; i++)
     {
@@ -3267,6 +3449,59 @@ static int32_t tl_parse_block(const aaruformat_context *ctx, const uint8_t *raw,
         if(!tl_valid_piece_table(loaded->piece_tables[i], table.entries)) res = AARUF_ERROR_CANNOT_READ_BLOCK;
     }
 
+    // The filler table, after the piece tables: each sector once
+    uint64_t filler_count = 0;
+
+    if(res == AARUF_STATUS_OK && header.fillerTables > 1) res = AARUF_ERROR_CANNOT_READ_BLOCK;
+
+    if(res == AARUF_STATUS_OK && header.fillerTables == 1)
+    {
+        TrackLayoutFillerTable table;
+
+        if(skew_offset + sizeof(table) > header.length) res = AARUF_ERROR_CANNOT_READ_BLOCK;
+
+        if(res == AARUF_STATUS_OK)
+        {
+            memcpy(&table, payload + skew_offset, sizeof(table));
+            skew_offset += sizeof(table);
+
+            if(table.entries > header.sectors ||
+               skew_offset + (uint64_t)table.entries * sizeof(TrackLayoutFiller) > header.length)
+                res = AARUF_ERROR_CANNOT_READ_BLOCK;
+            else
+                filler_count = table.entries;
+        }
+
+        for(uint64_t i = 0; res == AARUF_STATUS_OK && i < filler_count; i++)
+        {
+            TrackLayoutFiller       filler;
+            TrackLayoutFillerEntry *link = NULL;
+
+            memcpy(&filler, payload + skew_offset, sizeof(filler));
+            skew_offset += sizeof(filler);
+
+            HASH_FIND(hh, loaded->fillers, &filler.sector, sizeof(uint64_t), link);
+
+            if(link != NULL)
+            {
+                res = AARUF_ERROR_CANNOT_READ_BLOCK;
+                break;
+            }
+
+            link = calloc(1, sizeof(TrackLayoutFillerEntry));
+
+            if(link == NULL)
+            {
+                res = AARUF_ERROR_NOT_ENOUGH_MEMORY;
+                break;
+            }
+
+            link->sector = filler.sector;
+            link->filler = filler.filler;
+            HASH_ADD(hh, loaded->fillers, sector, sizeof(link->sector), link);
+        }
+    }
+
     if(res == AARUF_STATUS_OK && skew_offset != header.length) res = AARUF_ERROR_CANNOT_READ_BLOCK;
 
     // The mappings must be a valid set, as aaruf_set_floppy_mappings() would take it
@@ -3297,6 +3532,8 @@ static int32_t tl_parse_block(const aaruformat_context *ctx, const uint8_t *raw,
                                                  : ctx->user_data_ddt_header.negative + ctx->image_info.Sectors +
                                                        ctx->user_data_ddt_header.overflow;
     const uint64_t overflow_start = ctx->user_data_ddt_header.negative + ctx->image_info.Sectors;
+
+    uint64_t linked = 0;
 
     for(uint32_t t = 0; res == AARUF_STATUS_OK && t < header.tracks; t++)
     {
@@ -3358,6 +3595,33 @@ static int32_t tl_parse_block(const aaruformat_context *ctx, const uint8_t *raw,
                 break;
             }
 
+            // A filler is at a loose address of the sector's track
+            TrackLayoutFillerEntry *link = NULL;
+
+            if(sector->twinIndex == 0) HASH_FIND(hh, loaded->fillers, &sector->ddtIndex, sizeof(uint64_t), link);
+
+            if(link != NULL)
+            {
+                if(link->filler >= total || link->filler < overflow_start ||
+                   link->filler - overflow_start < loaded->mapped_overflow)
+                {
+                    res = AARUF_ERROR_CANNOT_READ_BLOCK;
+                    break;
+                }
+
+                const uint64_t loose = link->filler - overflow_start;
+
+                if(!tl_own_loose(entry, loose))
+                {
+                    res = AARUF_ERROR_NOT_ENOUGH_MEMORY;
+                    break;
+                }
+
+                if(loose + 1 > loaded->next_loose) loaded->next_loose = loose + 1;
+
+                linked++;
+            }
+
             // Overflow addresses past the ones the mappings reserve are the track's own loose addresses
             if(sector->twinIndex == 0 && sector->ddtIndex >= overflow_start &&
                sector->ddtIndex - overflow_start >= loaded->mapped_overflow)
@@ -3374,6 +3638,9 @@ static int32_t tl_parse_block(const aaruformat_context *ctx, const uint8_t *raw,
             }
         }
     }
+
+    // Every filler belongs to a sector of a track
+    if(res == AARUF_STATUS_OK && linked != filler_count) res = AARUF_ERROR_CANNOT_READ_BLOCK;
 
     free(payload);
 
@@ -3439,6 +3706,7 @@ void process_track_layout(aaruformat_context *ctx, const IndexEntry *entry)
     memcpy(ctx->floppy_skew_entries, loaded.skew_entries, sizeof(loaded.skew_entries));
     memcpy(ctx->floppy_piece_tables, loaded.piece_tables, sizeof(loaded.piece_tables));
     memcpy(ctx->floppy_piece_entries, loaded.piece_entries, sizeof(loaded.piece_entries));
+    ctx->floppy_fillers = loaded.fillers;
 
     TRACE("Exiting process_track_layout(): %u tracks", HASH_COUNT(ctx->track_layout));
 }

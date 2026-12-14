@@ -1414,7 +1414,7 @@ struct TrackLayoutPiece
     u8              head;
     type::Hex<u16>  sectorId;
     u8              sizeCode;
-    u8              reserved;
+    u8              skip;
     u16             firstPosition;
     u16             count;
     u16             source;
@@ -1426,6 +1426,19 @@ struct TrackLayoutPieceTable
     u16              reserved0;
     u32              reserved1;
     TrackLayoutPiece pieces[(entries + 1) & ~1];
+};
+
+struct TrackLayoutFiller
+{
+    u64 sector;
+    u64 filler;
+};
+
+struct TrackLayoutFillerTable
+{
+    u32               entries;
+    u32               reserved;
+    TrackLayoutFiller fillers[entries];
 };
 
 struct TrackLayoutTrack
@@ -1469,7 +1482,8 @@ struct TrackLayoutBlock
     u8              skewTables;
     u32             tracks;
     u8              pieceTables;
-    u8              reserved3[3];
+    u8              fillerTables;
+    u16             reserved3;
     u64             sectors;
     type::Size<u64> cmpLength;
     type::Size<u64> length;
@@ -1483,6 +1497,7 @@ struct TrackLayoutBlock
         TrackLayoutSector  sectorEntries[sectors];
         TrackLayoutSkewTable skewTableEntries[skewTables];
         TrackLayoutPieceTable pieceTableEntries[pieceTables];
+        TrackLayoutFillerTable fillerTableEntries[fillerTables];
     }
     else
         u8 payload[cmpLength];

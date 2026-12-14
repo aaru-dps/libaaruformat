@@ -86,7 +86,8 @@ typedef struct TrackLayoutHeader
     uint8_t  skewTables;   ///< Number of sector skew tables.
     uint32_t tracks;       ///< Number of tracks.
     uint8_t  pieceTables;  ///< Number of piece tables.
-    uint8_t  reserved3[3]; ///< Reserved, must be 0.
+    uint8_t  fillerTables; ///< 1 if the filler table follows the piece tables, else 0.
+    uint16_t reserved3;    ///< Reserved, must be 0.
     uint64_t sectors;      ///< Number of sectors.
     uint64_t cmpLength;    ///< Compressed payload length, LZMA properties included.
     uint64_t length;       ///< Uncompressed payload length.
@@ -102,11 +103,12 @@ TrackLayoutTrack   tracks[header.tracks];    // sorted by head, track and subtra
 TrackLayoutSector  sectors[header.sectors];  // each track's sectors in physical order
 // then header.skewTables sector skew tables, numbered from 1
 // then header.pieceTables piece tables, numbered from 1
+// then the filler table, if header.fillerTables is 1
 
 Every structure is packed, its fields are at naturally aligned offsets, and its size is a multiple of 8, but for the 12 bytes of a piece, whose tables are padded to keep the next one aligned.
 
-`pieceTables` takes the first byte of what was a reserved 32-bit field, so a reader that does not know it reads it as 0, and then finds bytes after the skew tables it does not expect.
-A block with no piece tables is as it was before them.
+`pieceTables` and `fillerTables` take the first two bytes of what was a reserved 32-bit field, so a reader that does not know them reads them as 0, and then finds bytes after the skew tables it does not expect.
+A block with no piece tables and no fillers is as it was before them.
 
 ===== Mappings
 
@@ -144,7 +146,7 @@ The entries that are not holes are the table's positions, a permutation of `0` t
 
 ===== Piece tables
 
-Some formats, as IBM XDF, put sectors of several sizes on a track, some of them holding data of the other head's logical track, and their systems see the disk as a sequence of logical sectors of 512 bytes, each physical sector holding several consecutive ones.
+Some formats, as IBM XDF and 2M, put sectors of several sizes on a track, some of them holding data of the other head's logical track, and their systems see the disk as a sequence of logical sectors of 512 bytes, each physical sector holding several consecutive ones.
 XDF also has logical sectors that are copies of others, as its second FAT reads as the first, and logical sectors no physical sector holds.
 
 A mapping with the `Pieces` flag gives addresses to those logical sectors:
@@ -170,33 +172,57 @@ typedef struct TrackLayoutPiece
     uint8_t  head;           ///< Sector: physical head, relative to the mapping's firstHead. Alias: 0.
     uint16_t sectorId;       ///< Sector: sector number (R) of the ID. Alias: 0.
     uint8_t  sizeCode;       ///< Sector: size code (N) of the ID. Alias: 0.
-    uint8_t  reserved;       ///< Reserved, must be 0.
+    uint8_t  skip;           ///< Sector: logical sectors of filler at the start of its data. Alias: 0.
     uint16_t firstPosition;  ///< First position of the piece in the cylinder.
     uint16_t count;          ///< Number of logical sectors.
     uint16_t source;         ///< Alias: first position it reads. Sector: 0.
 } TrackLayoutPiece;          // 12 bytes
 
 A `Sector` piece says that the sector of ID `sectorId` and size code `sizeCode`, on physical head `firstHead + head` of every cylinder the mapping covers, holds positions `firstPosition` to `firstPosition + count - 1`.
-Its data, `128 << sizeCode` bytes, is `count` logical sectors, the positions', in order.
+Its data, `128 << sizeCode` bytes, is `skip + count` logical sectors: the first `skip` are filler that belongs to no position, as the first half of a 2M sector whose position is an alias of the FAT, and the next `count` are the positions', in order.
 An `Alias` piece says that positions `firstPosition` to `firstPosition + count - 1` read the data of positions `source` to `source + count - 1` of the same cylinder.
 A position no piece covers has an address that no physical sector holds: it is never dumped.
 
 A piece table is valid only if:
 
-* it has at least one piece, and every piece a known kind, a `count` not 0, the fields its kind does not use and the reserved byte 0, positions and sources up to 65535, and a `sizeCode` up to 7;
+* it has at least one piece, and every piece a known kind, a `count` not 0, the fields its kind does not use 0, positions and sources up to 65535, and a `sizeCode` up to 7;
 * no position is covered by two pieces;
 * no two `Sector` pieces have the same head and sector ID;
 * every position an alias reads is covered by a `Sector` piece, not by an alias nor by nothing;
-* for every mapping that names it, every position, its own and those an alias reads, is less than `sectorsPerTrack × heads`, every head is less than `heads`, and every `Sector` piece's `count × sectorSize` is exactly `128 << sizeCode`.
+* for every mapping that names it, every position, its own and those an alias reads, is less than `sectorsPerTrack × heads`, every head is less than `heads`, and every `Sector` piece's `(skip + count) × sectorSize` is exactly `128 << sizeCode`.
 
 A sector of subtrack 0 on physical head `h` of a track the mapping covers, whose ID cylinder and head pass the checks the mapping's flags ask for, and whose ID sector number and size code are a `Sector` piece's of head `h - firstHead`, has the address of the piece's first position.
 The other `count - 1` addresses are its too: its data is split among them, each with its status, and its record keeps only the first.
+The `skip` logical sectors of filler are kept whole, as a sector of their own with the sector's status, at a loose overflow address of the sector's track that no record lists; the filler table links them to the sector (see <<Filler table>>).
+Reading the physical sector gives back its filler and its logical sectors, as they were written.
+A sector whose record was made by writing its logical sectors by address has no filler, which reads as zeros.
 The data of the physical sector is its logical sectors joined; its status is theirs when they all have the same one, `Errored` when they differ (as when some were written by address), and `NotDumped`, with no data, when none was dumped.
 A sector of the track no piece names, or a second one of the same piece, has a loose overflow address.
 
 Reading an alias address by address reads its source, data, status and tags.
 Writing an alias address by address is refused: it has no physical sector.
 An address of a `Sector` piece written by address gives that physical sector a record, once, at its first address.
+
+===== Filler table
+
+The filler table is present when some sectors a piece table places skip logical sectors, and `fillerTables` is 1 only then.
+
+[source,c]
+typedef struct TrackLayoutFillerTable
+{
+    uint32_t entries;   ///< Number of fillers.
+    uint32_t reserved;  ///< Reserved, must be 0.
+} TrackLayoutFillerTable;  // 8 bytes, followed by TrackLayoutFiller fillers[entries]
+
+[source,c]
+typedef struct TrackLayoutFiller
+{
+    uint64_t sector;  ///< Index in the user data deduplication table of the sector's record (its first logical sector).
+    uint64_t filler;  ///< Index in the user data deduplication table of the loose overflow address holding its filler.
+} TrackLayoutFiller;  // 16 bytes
+
+Both indexes count the negative sectors, as a sector record's `ddtIndex` does.
+Every entry names a different sector, which a record of a track has, and its filler is a loose overflow address after those the mappings reserve; it belongs to that track, which reuses it when the track is written again.
 
 ===== Tracks
 

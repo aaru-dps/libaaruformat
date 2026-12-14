@@ -1409,7 +1409,7 @@ typedef struct
     ubyte           head;
     uint16          sectorId <format=hex>;
     ubyte           sizeCode;
-    ubyte           reserved;
+    ubyte           skip;
     uint16          firstPosition;
     uint16          count;
     uint16          source;
@@ -1423,6 +1423,20 @@ typedef struct
     if(entries > 0)
         TrackLayoutPiece pieces[(entries + 1) & ~1];
 } TrackLayoutPieceTable <optimize=false>;
+
+typedef struct
+{
+    uint64 sector;
+    uint64 filler;
+} TrackLayoutFiller;
+
+typedef struct
+{
+    uint entries;
+    uint reserved;
+    if(entries > 0)
+        TrackLayoutFiller fillers[entries];
+} TrackLayoutFillerTable;
 
 typedef struct
 {
@@ -1465,7 +1479,8 @@ typedef struct
     ubyte           skewTables;
     uint            tracks;
     ubyte           pieceTables;
-    ubyte           reserved3[3];
+    ubyte           fillerTables;
+    uint16          reserved3;
     uint64          sectors;
     uint64          cmpLength;
     uint64          length;
@@ -1483,6 +1498,8 @@ typedef struct
             TrackLayoutSkewTable skewTableEntries[skewTables];
         if(pieceTables > 0)
             TrackLayoutPieceTable pieceTableEntries[pieceTables];
+        if(fillerTables > 0)
+            TrackLayoutFillerTable fillerTable;
     }
     else
         ubyte payload[cmpLength];

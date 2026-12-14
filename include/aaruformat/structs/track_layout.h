@@ -39,6 +39,9 @@
  *   then header.pieceTables times:
  *     TrackLayoutPieceTable table;
  *     TrackLayoutPiece      pieces[table.entries];     // zero padded to a multiple of 2 entries
+ *   then header.fillerTables (0 or 1) times:
+ *     TrackLayoutFillerTable table;
+ *     TrackLayoutFiller      fillers[table.entries];
  * @endcode
  *
  * Every structure is packed and has its fields at naturally aligned offsets, and its size is a multiple of 8, so
@@ -64,7 +67,8 @@ typedef struct TrackLayoutHeader
     uint8_t  skewTables;   ///< Number of sector skew tables, after the sectors.
     uint32_t tracks;       ///< Number of TrackLayoutTrack entries.
     uint8_t  pieceTables;  ///< Number of piece tables, after the skew tables.
-    uint8_t  reserved3[3]; ///< Must be 0.
+    uint8_t  fillerTables; ///< 1 if a filler table follows the piece tables, else 0.
+    uint16_t reserved3;    ///< Must be 0.
     uint64_t sectors;      ///< Number of TrackLayoutSector entries.
     uint64_t cmpLength;    ///< Compressed payload length (includes LZMA properties when Lzma).
     uint64_t length;       ///< Uncompressed payload length.
@@ -155,7 +159,10 @@ typedef struct TrackLayoutPieceTable
  * Positions count the logical sectors of a cylinder of the mapping, sectorsPerTrack times its number of heads.
  * A Sector piece says that the physical sector of ID sectorId and size code sizeCode, on physical head
  * firstHead + head of every cylinder the mapping covers, holds the logical sectors at positions firstPosition to
- * firstPosition + count - 1. Its size divided by the mapping's sectorSize is count. An Alias piece says that the
+ * firstPosition + count - 1. Its size divided by the mapping's sectorSize is skip + count: the first skip logical
+ * sectors of its data belong to no position (filler, as the half of a 2M sector that an alias position stands for),
+ * and are kept whole at a loose overflow address the filler table links to the sector (see TrackLayoutFiller); the
+ * next count are the positions'. An Alias piece says that the
  * positions firstPosition to firstPosition + count - 1 read the data of the positions source to source + count - 1 of
  * the same cylinder, which Sector pieces hold; they have no physical sector. Positions no piece covers are logical
  * sectors no physical sector holds.
@@ -166,11 +173,36 @@ typedef struct TrackLayoutPiece
     uint8_t  head;           ///< Sector: physical head, relative to the mapping's firstHead. Alias: 0.
     uint16_t sectorId;       ///< Sector: sector number (R) of the ID. Alias: 0.
     uint8_t  sizeCode;       ///< Sector: size code (N) of the ID. Alias: 0.
-    uint8_t  reserved;       ///< Must be 0.
+    uint8_t  skip;           ///< Sector: logical sectors at the start of its data that belong to no position. Alias: 0.
     uint16_t firstPosition;  ///< First position, in the cylinder, of the logical sectors.
     uint16_t count;          ///< Number of logical sectors.
     uint16_t source;         ///< Alias: first position it reads. Sector: 0.
 } TrackLayoutPiece;
+
+/**
+ * @struct TrackLayoutFillerTable
+ * @brief Header of the filler table. 8 bytes.
+ *
+ * Followed by `entries` TrackLayoutFiller. Present only when an image has sectors whose piece skips logical sectors.
+ */
+typedef struct TrackLayoutFillerTable
+{
+    uint32_t entries;   ///< Number of fillers.
+    uint32_t reserved;  ///< Must be 0.
+} TrackLayoutFillerTable;
+
+/**
+ * @struct TrackLayoutFiller
+ * @brief Where the filler of a sector is: the bytes of a Sector piece's data before its logical sectors. 16 bytes.
+ *
+ * The filler is stored as a sector of its own, with the sector's status, at a loose overflow address that no record
+ * lists and that belongs to the sector's track.
+ */
+typedef struct TrackLayoutFiller
+{
+    uint64_t sector;  ///< Internal DDT index of the sector's record (its first logical sector).
+    uint64_t filler;  ///< Internal DDT index of the loose overflow address holding the filler.
+} TrackLayoutFiller;
 
 /**
  * @struct TrackLayoutTrack

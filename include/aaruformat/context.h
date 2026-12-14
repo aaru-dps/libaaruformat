@@ -216,6 +216,16 @@ typedef struct TrackLayoutTrackEntry
     UT_hash_handle     hh;             ///< uthash linkage.
 } TrackLayoutTrackEntry;
 
+/** \struct TrackLayoutFillerEntry
+ *  \brief uthash entry linking a floppy sector a piece table places to the loose address holding its filler.
+ */
+typedef struct TrackLayoutFillerEntry
+{
+    uint64_t       sector;  ///< Internal DDT index of the sector's record (hash key).
+    uint64_t       filler;  ///< Internal DDT index of the loose overflow address holding the filler.
+    UT_hash_handle hh;      ///< uthash linkage.
+} TrackLayoutFillerEntry;
+
 /** \struct SecondaryDdtEntry
  *  \brief uthash entry holding one secondary DDT table in memory while writing a multi-level DDT image.
  *
@@ -550,6 +560,7 @@ typedef struct aaruformat_context
     uint16_t               floppy_skew_entries[255]; ///< Entries of each sector skew table.
     TrackLayoutPiece      *floppy_piece_tables[255]; ///< Piece tables 1..255 (index - 1); NULL if not set.
     uint16_t               floppy_piece_entries[255]; ///< Entries of each piece table.
+    TrackLayoutFillerEntry *floppy_fillers;           ///< uthash of the fillers of skipping sectors; NULL if none.
     bool                   dirty_track_layout;     ///< True if the track layout block must be written on close.
     bool                   track_layout_writing;   ///< True while the track layout writes sectors (no records to add).
 } aaruformat_context;

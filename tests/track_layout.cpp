@@ -1411,7 +1411,7 @@ TEST_F(TrackLayoutFixture, DoubleStepMapping)
 namespace
 {
 TrackLayoutPiece SectorPiece(const uint8_t head, const uint16_t id, const uint8_t size_code,
-                             const uint16_t first_position, const uint16_t count)
+                             const uint16_t first_position, const uint16_t count, const uint8_t skip = 0)
 {
     TrackLayoutPiece piece;
     memset(&piece, 0, sizeof(piece));
@@ -1419,6 +1419,7 @@ TrackLayoutPiece SectorPiece(const uint8_t head, const uint16_t id, const uint8_
     piece.head          = head;
     piece.sectorId      = id;
     piece.sizeCode      = size_code;
+    piece.skip          = skip;
     piece.firstPosition = first_position;
     piece.count         = count;
     return piece;
@@ -1520,7 +1521,7 @@ std::vector<uint8_t> XdfExpected(const uint16_t cylinder, uint32_t position,
             }
 
             const auto   bytes  = Pattern(128u << piece.sizeCode, XdfSeed(cylinder, piece.head, piece.sectorId));
-            const size_t offset = (position - piece.firstPosition) * 512u;
+            const size_t offset = (piece.skip + position - piece.firstPosition) * 512u;
             return {bytes.begin() + static_cast<long>(offset), bytes.begin() + static_cast<long>(offset + 512)};
         }
 
@@ -1674,6 +1675,92 @@ TEST_F(TrackLayoutFixture, PieceTablesXdf)
     remove(kFilename);
 }
 
+/// 2M: a 1 KiB sector whose first half stands for a logical sector an alias holds, skipped, and its second half the
+/// next logical sector.
+TEST_F(TrackLayoutFixture, PieceTableSkip)
+{
+    const char *kFilename = "test_track_layout_skip.aif";
+    void       *ctx       = Create(kFilename, DOS_35_HD, 4);
+    ASSERT_NE(ctx, nullptr);
+
+    TrackLayoutPiece bad_alias = AliasPiece(1, 1, 0);
+    bad_alias.skip             = 1;
+    const TrackLayoutPiece with_bad_alias[2] = {SectorPiece(0, 1, 2, 0, 1), bad_alias};
+    EXPECT_EQ(aaruf_set_floppy_piece_table(ctx, 1, with_bad_alias, 2), AARUF_ERROR_INVALID_FLOPPY_MAPPING)
+        << "an alias skips nothing";
+
+    const TrackLayoutPiece pieces[4] = {SectorPiece(0, 1, 2, 0, 1), AliasPiece(1, 1, 0), SectorPiece(1, 1, 3, 2, 1, 1),
+                                        SectorPiece(1, 2, 2, 3, 1)};
+    ASSERT_EQ(aaruf_set_floppy_piece_table(ctx, 1, pieces, 4), AARUF_STATUS_OK);
+
+    const TrackLayoutMapping mapping = PiecesMapping(0, 0, 0, 2, 1);
+    ASSERT_EQ(aaruf_set_floppy_mappings(ctx, &mapping, 1), AARUF_STATUS_OK);
+
+    const auto head0 = Pattern(512, 0x10);
+    const auto big   = Pattern(1024, 0x20);
+    const auto small = Pattern(512, 0x30);
+
+    FloppySectorInfo      sector0 = Sector(0, 0, 1, 2, 0, SectorStatusDumped, 0, 512);
+    const FloppyTrackInfo track0  = Track(0, 0);
+    ASSERT_EQ(aaruf_write_floppy_track(ctx, &track0, &sector0, 1, head0.data(), head0.size()), AARUF_STATUS_OK);
+
+    const FloppySectorInfo sectors1[2] = {Sector(0, 1, 1, 3, 0, SectorStatusDumped, 0, 1024),
+                                          Sector(0, 1, 2, 2, 0, SectorStatusDumped, 1024, 512)};
+    const FloppyTrackInfo  track1      = Track(1, 0);
+
+    // Written twice: the second time the filler takes the loose address the first one had
+    const auto           first_try = Pattern(1024, 0x77);
+    std::vector<uint8_t> data(first_try);
+    data.insert(data.end(), small.begin(), small.end());
+    ASSERT_EQ(aaruf_write_floppy_track(ctx, &track1, sectors1, 2, data.data(), data.size()), AARUF_STATUS_OK);
+
+    data.assign(big.begin(), big.end());
+    data.insert(data.end(), small.begin(), small.end());
+    ASSERT_EQ(aaruf_write_floppy_track(ctx, &track1, sectors1, 2, data.data(), data.size()), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+    EXPECT_EQ(aaruf_verify_image(ctx), AARUF_STATUS_OK);
+
+    uint8_t status = 0;
+    int32_t res    = 0;
+    EXPECT_EQ(ReadSector(ctx, 0, &status, &res), head0);
+    EXPECT_EQ(ReadSector(ctx, 1, &status, &res), head0) << "the alias";
+    EXPECT_EQ(ReadSector(ctx, 2, &status, &res), std::vector<uint8_t>(big.begin() + 512, big.end()));
+    EXPECT_EQ(ReadSector(ctx, 3, &status, &res), small);
+
+    // The skipped half is kept, at a loose address of its own: the sector reads back as it was written
+    std::vector<uint8_t> physical(1024);
+    uint32_t             length = 1024;
+    FloppySectorInfo     info;
+    ASSERT_EQ(aaruf_read_floppy_sector(ctx, 1, 0, 0, 0, physical.data(), &length, &info), AARUF_STATUS_OK);
+    EXPECT_EQ(length, 1024u);
+    EXPECT_EQ(physical, big);
+    EXPECT_EQ(info.sectorAddress, 2u);
+    EXPECT_EQ(info.status, SectorStatusDumped);
+
+    std::vector<uint8_t> filler(512);
+    length = 512;
+    ASSERT_EQ(aaruf_read_sector(ctx, 4, false, filler.data(), &length, &status), AARUF_STATUS_OK)
+        << "the first loose address, reused by the rewrite";
+    EXPECT_EQ(filler, std::vector<uint8_t>(big.begin(), big.begin() + 512));
+    length = 0;
+    EXPECT_EQ(aaruf_read_sector(ctx, 5, false, nullptr, &length, &status), AARUF_ERROR_SECTOR_OUT_OF_BOUNDS)
+        << "no second loose address";
+
+    std::vector<uint8_t>          whole(1536);
+    std::vector<FloppySectorInfo> records(2);
+    size_t                        whole_length = whole.size();
+    size_t                        record_count = records.size();
+    ASSERT_EQ(aaruf_read_floppy_track(ctx, 1, 0, 0, whole.data(), &whole_length, records.data(), &record_count),
+              AARUF_STATUS_OK);
+    EXPECT_EQ(whole, data);
+
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}
+
 /// Every rule of the piece tables: on their own, and against the mappings that use them.
 TEST_F(TrackLayoutFixture, PieceTableValidation)
 {
@@ -1694,10 +1781,6 @@ TEST_F(TrackLayoutFixture, PieceTableValidation)
 
     const TrackLayoutPiece same_sector[2] = {SectorPiece(0, 0x81, 2, 0, 1), SectorPiece(0, 0x81, 2, 1, 1)};
     EXPECT_EQ(aaruf_set_floppy_piece_table(ctx, 1, same_sector, 2), AARUF_ERROR_INVALID_FLOPPY_MAPPING);
-
-    TrackLayoutPiece reserved = SectorPiece(0, 0x81, 2, 0, 1);
-    reserved.reserved         = 1;
-    EXPECT_EQ(aaruf_set_floppy_piece_table(ctx, 1, &reserved, 1), AARUF_ERROR_INVALID_FLOPPY_MAPPING);
 
     EXPECT_EQ(aaruf_set_floppy_piece_table(ctx, 0, same_sector, 1), AARUF_ERROR_INVALID_FLOPPY_MAPPING);
 
@@ -1791,6 +1874,44 @@ TEST_F(TrackLayoutFixture, PieceTableWriteByAddress)
     size_t tracks = 0;
     ASSERT_EQ(aaruf_get_floppy_tracks(ctx, nullptr, &tracks), AARUF_ERROR_BUFFER_TOO_SMALL);
     EXPECT_EQ(tracks, 1u) << "position 40 of cylinder 0 has no sector";
+
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}
+
+/// A skipping sector written by slot keeps its filler too, when appended and when replaced.
+TEST_F(TrackLayoutFixture, PieceTableSkipBySlot)
+{
+    const char *kFilename = "test_track_layout_skip_slot.aif";
+    void       *ctx       = Create(kFilename, DOS_35_HD, 4);
+    ASSERT_NE(ctx, nullptr);
+
+    const TrackLayoutPiece pieces[4] = {SectorPiece(0, 1, 2, 0, 1), AliasPiece(1, 1, 0), SectorPiece(1, 1, 3, 2, 1, 1),
+                                        SectorPiece(1, 2, 2, 3, 1)};
+    ASSERT_EQ(aaruf_set_floppy_piece_table(ctx, 1, pieces, 4), AARUF_STATUS_OK);
+    const TrackLayoutMapping mapping = PiecesMapping(0, 0, 0, 2, 1);
+    ASSERT_EQ(aaruf_set_floppy_mappings(ctx, &mapping, 1), AARUF_STATUS_OK);
+
+    const FloppySectorInfo sector = Sector(0, 1, 1, 3, 0, SectorStatusDumped, 0, 1024);
+    const auto             first  = Pattern(1024, 0x61);
+    const auto             second = Pattern(1024, 0x62);
+    ASSERT_EQ(aaruf_write_floppy_sector(ctx, 1, 0, 0, 0, &sector, first.data(), 1024), AARUF_STATUS_OK);
+    EXPECT_EQ(aaruf_write_floppy_sector(ctx, 1, 0, 0, 0, &sector, first.data(), 512), AARUF_ERROR_INCORRECT_DATA_SIZE);
+    ASSERT_EQ(aaruf_write_floppy_sector(ctx, 1, 0, 0, 0, &sector, second.data(), 1024), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+    EXPECT_EQ(aaruf_verify_image(ctx), AARUF_STATUS_OK);
+
+    std::vector<uint8_t> physical(1024);
+    uint32_t             length = 1024;
+    ASSERT_EQ(aaruf_read_floppy_sector(ctx, 1, 0, 0, 0, physical.data(), &length, nullptr), AARUF_STATUS_OK);
+    EXPECT_EQ(physical, second);
+
+    uint8_t status = 0;
+    int32_t res    = 0;
+    EXPECT_EQ(ReadSector(ctx, 2, &status, &res), std::vector<uint8_t>(second.begin() + 512, second.end()));
 
     EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
     remove(kFilename);
