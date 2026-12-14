@@ -1143,7 +1143,11 @@ typedef enum
     kFloppyEncodingEmuFm        = 12,  ///< E-mu Emulator I/II and SP1200 FM
     kFloppyEncodingArburgSys    = 13,  ///< Arburg system tracks
     kFloppyEncodingArburgData   = 14,  ///< Arburg data tracks
-    kFloppyEncodingMixed        = 15   ///< More than one encoding in the track: each sector says which it uses
+    kFloppyEncodingMixed        = 15,  ///< More than one encoding in the track: each sector says which it uses
+    kFloppyEncodingAed6200P     = 16,  ///< AED 6200P MFM: C6 ID mark with missing clocks, C0–C3 data marks
+    kFloppyEncodingM2fmHp       = 17,  ///< Hewlett-Packard 9885/9895 M²FM, bit-reversed CRC
+    kFloppyEncodingAtariFm      = 18,  ///< Atari 8-bit single density FM, sector data stored inverted
+    kFloppyEncodingAtariMfm     = 19   ///< Atari 8-bit double and enhanced density MFM, sector data stored inverted
 } FloppyEncoding;
 
 /** \enum FloppyTrackFlags

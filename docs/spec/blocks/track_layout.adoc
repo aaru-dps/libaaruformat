@@ -350,6 +350,10 @@ Values are never renumbered; new ones are appended.
 |13 |`ArburgSys` |Arburg system tracks.
 |14 |`ArburgData` |Arburg data tracks.
 |15 |`Mixed` |Several encodings in one track: each sector has its own.
+|16 |`Aed6200P` |AED 6200P MFM: an ID field after a C6 mark with missing clocks, data marks C0 to C3.
+|17 |`M2fmHp` |Hewlett-Packard 9885 and 9895 M²FM.
+|18 |`AtariFm` |Atari 8-bit single density FM, its sector data stored inverted.
+|19 |`AtariMfm` |Atari 8-bit double and enhanced density MFM, its sector data stored inverted.
 |===
 
 ==== Bitstreams and Flux
