@@ -1591,6 +1591,8 @@ const char *media_type_to_string(MediaType type)
             return "Osborne 1 5.25\" single density floppy";
         case OSBORNE_525_SS_DD:
             return "Osborne 5.25\" double density floppy";
+        case KAYPRO_525_DS_DD:
+            return "Kaypro 4 5.25\" floppy";
 
         case AtariLynxCard:
             return "Atari Lynx card";

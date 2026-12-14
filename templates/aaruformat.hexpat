@@ -646,6 +646,7 @@ enum MediaType : u32
     KAYPRO_525_SS_DD   = 836,
     OSBORNE_525_SS_SD  = 837,
     OSBORNE_525_SS_DD  = 838,
+    KAYPRO_525_DS_DD   = 839,
 
     AtariLynxCard        = 821,
     AtariJaguarCartridge = 822
