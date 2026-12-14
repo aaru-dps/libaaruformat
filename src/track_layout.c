@@ -1503,10 +1503,72 @@ AARU_EXPORT int32_t AARU_CALL aaruf_clear_floppy_track(void *context, const uint
 /* ------------------------------------------------------------------------------------------------------------------ */
 
 /**
+ * Adds the record of a sector written by address to its track, unless a record of that DDT index exists: in ID order
+ * in a track the library generated (LogicalOrder), or at the end of a track written physically, which then no longer
+ * lists all its sectors as written.
+ */
+static void tl_add_generated_record(aaruformat_context *ctx, const uint32_t head, const uint16_t track,
+                                    const uint64_t index, const uint16_t id_cylinder, const uint16_t id_sector,
+                                    const uint8_t size_code)
+{
+    TrackLayoutTrackEntry *entry = track_layout_find(ctx, head, track, 0);
+
+    if(entry != NULL)
+        for(uint32_t i = 0; i < entry->info.sectorCount; i++)
+            if(entry->sectors[i].ddtIndex == index) return;
+
+    bool created = false;
+
+    if(entry == NULL)
+    {
+        entry = track_layout_get(ctx, head, track, 0);
+        if(entry == NULL) return;
+
+        entry->info.flags = kFloppyTrackLogicalOrder;
+        created           = true;
+    }
+
+    if(entry->info.sectorCount == UINT16_MAX || !track_layout_reserve(entry, entry->info.sectorCount + 1U))
+    {
+        FATAL("Could not add the record of a sector written by address to the track layout");
+        if(created)
+        {
+            HASH_DEL(ctx->track_layout, entry);
+            track_layout_free_entry(entry);
+        }
+        return;
+    }
+
+    // In ID order in a generated track; at the end of a physical one
+    uint32_t position = entry->info.sectorCount;
+
+    if(entry->info.flags & kFloppyTrackLogicalOrder)
+        while(position > 0 && entry->sectors[position - 1].idSector > id_sector) position--;
+    else
+        entry->info.flags &= (uint16_t)~kFloppyTrackComplete;
+
+    memmove(&entry->sectors[position + 1], &entry->sectors[position],
+            (entry->info.sectorCount - position) * sizeof(TrackLayoutSector));
+
+    TrackLayoutSector *record = &entry->sectors[position];
+    memset(record, 0, sizeof(TrackLayoutSector));
+    record->ddtIndex   = index;
+    record->idCylinder = id_cylinder;
+    record->idHead     = (uint8_t)head;
+    record->idSector   = id_sector;
+    record->idSizeCode = size_code;
+
+    entry->info.sectorCount++;
+    entry->info.flags &= (uint16_t)~(kFloppyTrackUnformatted | kFloppyTrackMapped);
+    if(tl_track_mapped(ctx, entry)) entry->info.flags |= kFloppyTrackMapped;
+
+    ctx->dirty_track_layout = true;
+}
+
+/**
  * Gives a sector written by address its record in the track layout, when a mapping covers the address and the sector
- * has none yet. The record has the ID the mapping inverts to, and goes in ID order in a track the library generated
- * (LogicalOrder), or at the end of a track written physically, which then no longer lists all its sectors as written.
- * Writes made by the track layout itself and twin writes add nothing.
+ * has none yet. The record has the ID the mapping inverts to (see tl_add_generated_record()). Writes made by the track
+ * layout itself and twin writes add nothing.
  */
 void track_layout_note_lba_write(aaruformat_context *ctx, const uint64_t sector_address)
 {
@@ -1529,59 +1591,8 @@ void track_layout_note_lba_write(aaruformat_context *ctx, const uint64_t sector_
         if(!track_layout_mapping_location(mapping, skew, entries, relative, &head, &track, &id_sector))
             continue;
 
-        const uint64_t         index = tl_index_of_address(ctx, sector_address);
-        TrackLayoutTrackEntry *entry = track_layout_find(ctx, head, track, 0);
-
-        if(entry != NULL)
-            for(uint32_t i = 0; i < entry->info.sectorCount; i++)
-                if(entry->sectors[i].ddtIndex == index) return;
-
-        bool created = false;
-
-        if(entry == NULL)
-        {
-            entry = track_layout_get(ctx, head, track, 0);
-            if(entry == NULL) return;
-
-            entry->info.flags = kFloppyTrackLogicalOrder;
-            created           = true;
-        }
-
-        if(entry->info.sectorCount == UINT16_MAX || !track_layout_reserve(entry, entry->info.sectorCount + 1U))
-        {
-            FATAL("Could not add the record of a sector written by address to the track layout");
-            if(created)
-            {
-                HASH_DEL(ctx->track_layout, entry);
-                track_layout_free_entry(entry);
-            }
-            return;
-        }
-
-        // In ID order in a generated track; at the end of a physical one
-        uint32_t position = entry->info.sectorCount;
-
-        if(entry->info.flags & kFloppyTrackLogicalOrder)
-            while(position > 0 && entry->sectors[position - 1].idSector > id_sector) position--;
-        else
-            entry->info.flags &= (uint16_t)~kFloppyTrackComplete;
-
-        memmove(&entry->sectors[position + 1], &entry->sectors[position],
-                (entry->info.sectorCount - position) * sizeof(TrackLayoutSector));
-
-        TrackLayoutSector *record = &entry->sectors[position];
-        memset(record, 0, sizeof(TrackLayoutSector));
-        record->ddtIndex   = index;
-        record->idCylinder = tl_mapping_id_cylinder(mapping, track);
-        record->idHead     = (uint8_t)head;
-        record->idSector   = id_sector;
-        record->idSizeCode = mapping->sizeCode;
-
-        entry->info.sectorCount++;
-        entry->info.flags &= (uint16_t)~(kFloppyTrackUnformatted | kFloppyTrackMapped);
-        if(tl_track_mapped(ctx, entry)) entry->info.flags |= kFloppyTrackMapped;
-
-        ctx->dirty_track_layout = true;
+        tl_add_generated_record(ctx, head, track, tl_index_of_address(ctx, sector_address),
+                                tl_mapping_id_cylinder(mapping, track), id_sector, mapping->sizeCode);
         return;
     }
 }
