@@ -921,6 +921,31 @@ static bool tl_nothing_written(const aaruformat_context *ctx)
     return true;
 }
 
+/** True if no sector has been written to the image yet, for functions outside the track layout. */
+bool track_layout_nothing_written(const aaruformat_context *ctx) { return tl_nothing_written(ctx); }
+
+/**
+ * The user and overflow sizes the mappings set need: the end of their User run (0 if there is none) and the end of
+ * their Overflow run. Both are 0 when no mappings are set.
+ */
+void track_layout_mapped_ends(const aaruformat_context *ctx, uint64_t *user_end, uint64_t *overflow_end)
+{
+    bool has_user = false;
+
+    *user_end     = 0;
+    *overflow_end = 0;
+
+    if(ctx->floppy_mapping_count == 0) return;
+
+    if(!tl_validate_mappings(ctx->floppy_mappings, ctx->floppy_mapping_count, ctx->floppy_skew_tables,
+                             ctx->floppy_skew_entries, ctx->floppy_piece_tables, ctx->floppy_piece_entries, user_end,
+                             overflow_end, &has_user))
+    {
+        *user_end     = 0;
+        *overflow_end = ctx->floppy_mapped_overflow;
+    }
+}
+
 /**
  * @brief Sets the address mappings of a floppy image.
  *

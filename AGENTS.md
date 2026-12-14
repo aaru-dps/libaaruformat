@@ -225,6 +225,7 @@ Tests are in the `tests/` directory using Google Test framework:
 - `flush_checkpoint.cpp` - Reading back sectors being written, `aaruf_flush()` checkpoints, compression changes while writing
 - `resume_changes.cpp` - Changes made to a resumed image are stored: long sectors, metadata, dropped checksums
 - `flux_only_image.cpp` - Images with flux captures only, flux captures added when resuming, images with neither sectors nor flux captures
+- `set_sectors.cpp` - User and overflow sectors and sector size set after creating: images without sectors getting them, sectors written never moving, floppy dumps resumed after stopping and after finishing
 - `dumphw_tracks.cpp` - Dump hardware tracks block (DMPT): round trip, stale entry count skipped on close, validation, images without sectors, erasure coding recovery
 - `hash_map.cpp` - Deduplication hash map with 128-bit keys
 

@@ -140,6 +140,8 @@ int32_t write_track_layout(aaruformat_context *ctx);
 void    process_track_layout(aaruformat_context *ctx, const IndexEntry *entry);
 int32_t verify_track_layout(aaruformat_context *ctx, uint64_t offset);
 void track_layout_note_lba_write(aaruformat_context *ctx, uint64_t sector_address);
+bool track_layout_nothing_written(const aaruformat_context *ctx);
+void track_layout_mapped_ends(const aaruformat_context *ctx, uint64_t *user_end, uint64_t *overflow_end);
 bool track_layout_mapping_address(const TrackLayoutMapping *mapping, const uint16_t *skew, uint16_t skew_entries,
                                   uint32_t head, uint16_t track, uint16_t id_sector, uint64_t *address);
 bool track_layout_mapping_location(const TrackLayoutMapping *mapping, const uint16_t *skew, uint16_t skew_entries,

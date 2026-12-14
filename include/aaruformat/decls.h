@@ -313,6 +313,9 @@ AARU_EXPORT int32_t AARU_CALL aaruf_set_aaru_json_metadata(void *context, uint8_
 AARU_EXPORT int32_t AARU_CALL aaruf_get_user_sectors(const void *context, uint64_t *sectors);
 AARU_EXPORT int32_t AARU_CALL aaruf_get_negative_sectors(const void *context, uint32_t *sectors);
 AARU_EXPORT int32_t AARU_CALL aaruf_get_overflow_sectors(const void *context, uint32_t *sectors);
+AARU_EXPORT int32_t AARU_CALL aaruf_set_user_sectors(void *context, uint64_t sectors);
+AARU_EXPORT int32_t AARU_CALL aaruf_set_overflow_sectors(void *context, uint32_t sectors);
+AARU_EXPORT int32_t AARU_CALL aaruf_set_sector_size(void *context, uint32_t sector_size);
 AARU_EXPORT int32_t AARU_CALL aaruf_get_image_info(const void *context, ImageInfo *image_info);
 AARU_EXPORT int32_t AARU_CALL aaruf_clear_media_sequence(void *context);
 AARU_EXPORT int32_t AARU_CALL aaruf_clear_creator(void *context);
