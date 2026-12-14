@@ -849,6 +849,27 @@ static bool tl_own_loose(TrackLayoutTrackEntry *entry, const uint64_t address)
     return true;
 }
 
+/** Takes a new loose overflow address for a track, growing the overflow area; returns it as an ordinary API one. */
+static int32_t tl_new_loose(aaruformat_context *ctx, TrackLayoutTrackEntry *entry, uint64_t *address)
+{
+    const uint64_t overflow = ctx->no_user_data_ddt ? 0 : ctx->user_data_ddt_header.overflow;
+    const uint64_t next     = ctx->floppy_next_loose > ctx->floppy_mapped_overflow ? ctx->floppy_next_loose
+                                                                                    : ctx->floppy_mapped_overflow;
+
+    if(ctx->no_user_data_ddt || next + 1 > overflow)
+    {
+        const int32_t res = ddt_resize_v2(ctx, ctx->no_user_data_ddt ? 0 : ctx->image_info.Sectors, next + 1);
+
+        if(res != AARUF_STATUS_OK) return res;
+    }
+
+    if(!tl_own_loose(entry, next)) return AARUF_ERROR_NOT_ENOUGH_MEMORY;
+
+    *address               = ctx->image_info.Sectors + next;
+    ctx->floppy_next_loose = next + 1;
+    return AARUF_STATUS_OK;
+}
+
 /**
  * Releases what the sectors of a track hold in the DDT before the track is replaced or cleared: twins are cleared,
  * and the addresses go back to not dumped with their floppy tags erased, so a sector the new layout no longer has does
@@ -1274,20 +1295,9 @@ static int32_t tl_write_sector(aaruformat_context *ctx, const uint32_t head, con
         }
         else
         {
-            const uint64_t overflow = ctx->no_user_data_ddt ? 0 : ctx->user_data_ddt_header.overflow;
-            uint64_t       next     = ctx->floppy_next_loose > ctx->floppy_mapped_overflow
-                                          ? ctx->floppy_next_loose
-                                          : ctx->floppy_mapped_overflow;
-
-            if(ctx->no_user_data_ddt || next + 1 > overflow)
-                res = ddt_resize_v2(ctx, ctx->no_user_data_ddt ? 0 : ctx->image_info.Sectors, next + 1);
+            res = tl_new_loose(ctx, entry, &address);
 
             if(res != AARUF_STATUS_OK) return res;
-
-            if(!tl_own_loose(entry, next)) return AARUF_ERROR_NOT_ENOUGH_MEMORY;
-
-            address                = ctx->image_info.Sectors + next;
-            ctx->floppy_next_loose = next + 1;
         }
 
         if(length > 0)
