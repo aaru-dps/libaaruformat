@@ -428,6 +428,12 @@ AARU_EXPORT int32_t AARU_CALL aaruf_read_sector(void *context, const uint64_t se
     if(!negative && track_layout_alias_source(ctx, sector_address, &alias_source))
         return aaruf_read_sector(context, alias_source, false, data, length, sector_status);
 
+    // A logical sector of a floppy byte stream is cut from the stream sectors holding it
+    int32_t stream_result = AARUF_STATUS_OK;
+
+    if(!negative && track_layout_stream_read(ctx, sector_address, data, length, sector_status, &stream_result))
+        return stream_result;
+
     if(ctx->ddt_version == 1)
     {
         if(negative)
@@ -1610,6 +1616,10 @@ AARU_EXPORT int32_t AARU_CALL aaruf_read_sector_long(void *context, const uint64
 
     if(!negative && track_layout_alias_source(ctx, sector_address, &alias_source))
         return aaruf_read_sector_long(context, alias_source, false, data, length, sector_status);
+
+    // The long form of a logical sector of a floppy byte stream is its data
+    if(!negative && track_layout_unwritable(ctx, sector_address))
+        return aaruf_read_sector(context, sector_address, false, data, length, sector_status);
 
     uint64_t corrected_sector_address = sector_address;
 

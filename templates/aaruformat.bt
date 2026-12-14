@@ -1346,7 +1346,8 @@ typedef enum <ubyte> {
     FloppyMappingAnyIdCylinder = 0x01,
     FloppyMappingAnyIdHead     = 0x02,
     FloppyMappingDoubleStep    = 0x04,
-    FloppyMappingPieces        = 0x08
+    FloppyMappingPieces        = 0x08,
+    FloppyMappingStream        = 0x10
 } FloppyMappingFlags <edit=flags>;
 
 enum <ubyte> FloppyPieceKind
@@ -1391,7 +1392,9 @@ typedef struct
     ubyte               sizeCode;
     ubyte               skewTable;
     FloppyMappingFlags  flags;
-    ubyte               reserved[5];
+    ubyte               reserved0;
+    uint16              streamBytes;
+    uint16              reserved1;
 } TrackLayoutMapping;
 
 typedef struct

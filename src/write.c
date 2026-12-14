@@ -274,7 +274,8 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector(void *context, uint64_t sector_
         return AARUF_ERROR_SECTOR_OUT_OF_BOUNDS;
     }
 
-    // An alias of a floppy piece table has no physical sector of its own: the physical sectors are written instead
+    // An alias of a floppy piece table, or a logical sector of a floppy byte stream, has no physical sector of its
+    // own: the physical sectors are written instead
     if(!negative && track_layout_unwritable(ctx, sector_address))
     {
         FATAL("Sector %" PRIu64 " has no physical sector of its own in the floppy mappings", sector_address);
@@ -966,7 +967,8 @@ static int32_t write_sector_long(void *context, uint64_t sector_address, bool ne
         return AARUF_ERROR_SECTOR_OUT_OF_BOUNDS;
     }
 
-    // An alias of a floppy piece table has no physical sector of its own: the physical sectors are written instead
+    // An alias of a floppy piece table, or a logical sector of a floppy byte stream, has no physical sector of its
+    // own: the physical sectors are written instead
     if(!negative && track_layout_unwritable(ctx, sector_address))
     {
         FATAL("Sector %" PRIu64 " has no physical sector of its own in the floppy mappings", sector_address);
@@ -2592,7 +2594,8 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector_tag(void *context, const uint64
         return AARUF_ERROR_SECTOR_OUT_OF_BOUNDS;
     }
 
-    // An alias of a floppy piece table has no physical sector of its own: the physical sectors are written instead
+    // An alias of a floppy piece table, or a logical sector of a floppy byte stream, has no physical sector of its
+    // own: the physical sectors are written instead
     if(!negative && track_layout_unwritable(ctx, sector_address))
     {
         FATAL("Sector %" PRIu64 " has no physical sector of its own in the floppy mappings", sector_address);

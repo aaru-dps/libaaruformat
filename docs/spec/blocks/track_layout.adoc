@@ -30,6 +30,7 @@ A sector a piece table places has no twins: a second one of the same address tak
 A sector with status `NotDumped` and no data exists on the medium but was not imaged: it takes its address, but its deduplication table entry stays not dumped.
 
 Under a `Pieces` mapping, rule 3 gives a sector the address of the first logical sector its piece holds, and the sector holds that many consecutive addresses (see <<Piece tables>>).
+The stream sectors of a `Stream` mapping take rule 5: their logical sectors are read from them (see <<Byte streams>>).
 
 ==== Address Mappings
 
@@ -56,6 +57,7 @@ A mapping's flags say which ID fields it does not check:
 | `0x02` | `AnyIdHead` | The ID head of the sectors is not checked.
 | `0x04` | `DoubleStep` | The disk was recorded on every other track, as a 40-track disk read in an 80-track drive: the mapping covers the tracks `firstCylinder`, `firstCylinder + 2`… up to `lastCylinder`, which must be on that step, and their ID cylinder is half the physical track. The tracks in between are not covered.
 | `0x08` | `Pieces` | The mapping gives addresses to logical sectors that its piece table, which `skewTable` names, places in the physical sectors of each cylinder (see <<Piece tables>>).
+| `0x10` | `Stream` | The mapping cuts logical sectors from a byte stream made of the start of one sector of each track; `skewTable` is the stream's number (see <<Byte streams>>).
 |===
 In the `User` region the address is the sector address.
 In the `Overflow` region it is relative to the overflow area: the sector address is the number of user sectors plus the address.
@@ -65,11 +67,12 @@ Several mappings describe zoned formats (Apple 400K and 800K, Commodore 1541), d
 A set of mappings is valid only if:
 
 * it has at most 255 mappings;
-* every mapping is well formed: `firstCylinder` ≤ `lastCylinder`, `lastCylinder - firstCylinder` even if double stepped, `firstHead` ≤ `lastHead`, `sectorsPerTrack` and `sectorSize` not 0, `firstSectorId + sectorsPerTrack - 1` ≤ 65535, a known region and order, `sizeCode` ≤ 7, known flags, reserved bytes 0, and addresses that fit in 64 bits;
+* every mapping is well formed: `firstCylinder` ≤ `lastCylinder`, `lastCylinder - firstCylinder` even if double stepped, `firstHead` ≤ `lastHead`, `sectorsPerTrack` and `sectorSize` not 0, `firstSectorId + sectorsPerTrack - 1` ≤ 65535, a known region and order, `sizeCode` ≤ 7 (8 for a `Stream` mapping), known flags, `streamBytes` 0 unless `Stream`, reserved bytes 0, and addresses that fit in 64 bits;
 * no track, head and sector ID is spanned by two mappings, whatever their regions: a mapping with a skew table spans the IDs of all its entries, a `Pieces` mapping every sector ID of its tracks and heads, and a double stepped one only every other track;
-* within each region, the addresses form one run from 0, without gaps or overlaps;
+* within each region, the addresses form one run from 0, without gaps or overlaps, a byte stream counting once, as its first zone;
 * a mapping that names a skew table names one that exists, with as many positions as the mapping has sectors per track, and the ID of its last entry is at most 65535;
-* a `Pieces` mapping is `Interleaved`, has `sizeCode` and `firstSectorId` 0, and names a piece table that exists and fits it (see <<Piece tables>>).
+* a `Pieces` mapping is `Interleaved`, has `sizeCode` and `firstSectorId` 0, not the `Stream` flag, and names a piece table that exists and fits it (see <<Piece tables>>);
+* a `Stream` mapping is `Interleaved`, has `sectorsPerTrack` 1, a stream number not 0, and `streamBytes` from 1 to `128 << sizeCode`; the zones of a stream have the same region, `firstLba`, `sectorSize`, `firstHead` and `lastHead`, cylinder ranges apart, and at least one logical sector in all.
 
 The number of user sectors is the end of the `User` run, when there is one.
 The overflow area holds at least the `Overflow` run, followed by the loose addresses.
@@ -126,9 +129,11 @@ typedef struct TrackLayoutMapping
     uint8_t  region;           ///< 0 = User, 1 = Overflow.
     uint8_t  order;            ///< 0 = Interleaved, 1 = SidesSequential, 2 = SidesSerpentine.
     uint8_t  sizeCode;         ///< Expected size code (N) of the sectors.
-    uint8_t  skewTable;        ///< Skew table, from 1, 0 for none; piece table if Pieces.
+    uint8_t  skewTable;        ///< Skew table, from 1, 0 for none; piece table if Pieces; stream number if Stream.
     uint8_t  flags;            ///< Mapping flags (see above).
-    uint8_t  reserved[5];      ///< Reserved, must be 0.
+    uint8_t  reserved0;        ///< Reserved, must be 0.
+    uint16_t streamBytes;      ///< Stream: bytes of each track's stream sector in the stream. Else 0.
+    uint16_t reserved1;        ///< Reserved, must be 0.
 } TrackLayoutMapping;          // 32 bytes
 
 ===== Sector skew tables
@@ -223,6 +228,27 @@ typedef struct TrackLayoutFiller
 
 Both indexes count the negative sectors, as a sector record's `ddtIndex` does.
 Every entry names a different sector, which a record of a track has, and its filler is a loose overflow address after those the mappings reserve; it belongs to that track, which reuses it when the track is written again.
+
+===== Byte streams
+
+Some formats, as 2MGUI, record one big sector on each track (its data CRC never valid, the transfer being cut short), and take the first bytes of each one, track after track, as one stream of bytes, which the system cuts into logical sectors that cross the tracks.
+
+A mapping with the `Stream` flag gives addresses to those logical sectors:
+
+* each track it covers has one stream sector, of ID `firstSectorId` and size code `sizeCode` (up to 8, 32 KiB), and `sectorsPerTrack` is 1;
+* the first `streamBytes` bytes of each stream sector are the track's part of the stream, the tracks in order of cylinder, every head of a cylinder before the next (`Interleaved`), double stepped or not;
+* `sectorSize` is the size of a logical sector;
+* `skewTable` is the stream's number, from 1.
+
+The `Stream` mappings with the same number are the zones of one stream, in order of their first cylinder, as the two zones of different `streamBytes` 2MGUI gives a disk: they have the same region, `firstLba`, `sectorSize` and heads, and their cylinder ranges do not overlap.
+The stream's addresses start at `firstLba`, logical sector `n` being bytes `n × sectorSize` to `(n + 1) × sectorSize - 1` of the stream, and there are as many as whole logical sectors in it: a last partial one has no address.
+In the run of addresses of its region, a stream counts once.
+
+The stream sectors are stored whole, at loose overflow addresses, the bytes past `streamBytes` included; the logical sectors are read from them.
+A logical sector has the bytes of the stream sectors it crosses, the first with the track's ID cylinder and head the mapping checks, in physical order; it is not dumped when one of them is missing, not dumped, or shorter than the bytes it takes from it.
+Its status is theirs when they all have the same one, and `Errored` when they differ.
+The logical sectors of a stream cannot be written by address: the stream sectors are written instead.
+The physical sector of a logical sector is the stream sector holding its first byte.
 
 ===== Tracks
 

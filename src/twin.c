@@ -808,7 +808,8 @@ static int32_t twin_write_common(void *context, const uint64_t sector_address, c
     res = twin_validate_address(ctx, sector_address, negative);
     if(res != AARUF_STATUS_OK) return res;
 
-    // An alias of a floppy piece table has no physical sector of its own, so no twins either
+    // An alias of a floppy piece table, or a logical sector of a floppy byte stream, has no physical sector of its
+    // own, so no twins either
     if(!negative && track_layout_unwritable(ctx, sector_address))
     {
         FATAL("Sector %" PRIu64 " has no physical sector of its own in the floppy mappings", sector_address);

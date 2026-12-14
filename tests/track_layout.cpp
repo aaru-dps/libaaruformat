@@ -214,7 +214,7 @@ TEST_F(TrackLayoutFixture, MappingValidation)
 
     // Reserved bytes, inverted ranges, empty tracks, unknown region and order, size code
     TrackLayoutMapping bad = good;
-    bad.reserved[3]        = 1;
+    bad.reserved1          = 1;
     EXPECT_EQ(aaruf_set_floppy_mappings(ctx, &bad, 1), AARUF_ERROR_INVALID_FLOPPY_MAPPING);
     bad              = good;
     bad.lastCylinder = 0;
@@ -1874,6 +1874,147 @@ TEST_F(TrackLayoutFixture, PieceTableWriteByAddress)
     size_t tracks = 0;
     ASSERT_EQ(aaruf_get_floppy_tracks(ctx, nullptr, &tracks), AARUF_ERROR_BUFFER_TOO_SMALL);
     EXPECT_EQ(tracks, 1u) << "position 40 of cylinder 0 has no sector";
+
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}
+
+namespace
+{
+TrackLayoutMapping StreamMapping(const uint16_t first_cylinder, const uint16_t last_cylinder,
+                                 const uint16_t stream_bytes)
+{
+    TrackLayoutMapping mapping =
+        Mapping(0, kFloppyMappingRegionUser, first_cylinder, last_cylinder, 0, 1, 1, 0, 128, 7);
+    mapping.flags       = kFloppyMappingStream;
+    mapping.skewTable   = 1;
+    mapping.streamBytes = stream_bytes;
+    return mapping;
+}
+}  // namespace
+
+/// 2MGUI: one big sector per track whose first bytes, track after track and across two zones, are a byte stream cut
+/// into logical sectors of 128 bytes that cross tracks.
+TEST_F(TrackLayoutFixture, ByteStream)
+{
+    const char *kFilename = "test_track_layout_stream.aif";
+
+    // 4 tracks of 12313 bytes, then 2 of 9000: 67252 bytes, 525 whole logical sectors
+    const TrackLayoutMapping zones[2] = {StreamMapping(0, 1, 12313), StreamMapping(2, 2, 9000)};
+    void *ctx = aaruf_create(kFilename, DOS_35_HD, 128, 525, 0, 0, kOptions, reinterpret_cast<const uint8_t *>("gtest"),
+                             5, 0, 0, false);
+    ASSERT_NE(ctx, nullptr);
+
+    // Validation: zones overlapping, at another address, taking more than the sector, or with pieces too
+    TrackLayoutMapping bad[2] = {zones[0], StreamMapping(1, 2, 9000)};
+    EXPECT_EQ(aaruf_set_floppy_mappings(ctx, bad, 2), AARUF_ERROR_INVALID_FLOPPY_MAPPING) << "overlapping zones";
+    bad[1]          = zones[1];
+    bad[1].firstLba = 525;
+    EXPECT_EQ(aaruf_set_floppy_mappings(ctx, bad, 2), AARUF_ERROR_INVALID_FLOPPY_MAPPING) << "another address";
+    bad[1]             = zones[1];
+    bad[1].streamBytes = 16385;
+    EXPECT_EQ(aaruf_set_floppy_mappings(ctx, bad, 2), AARUF_ERROR_INVALID_FLOPPY_MAPPING) << "more than the sector";
+    bad[1] = zones[1];
+    bad[1].flags |= kFloppyMappingPieces;
+    EXPECT_EQ(aaruf_set_floppy_mappings(ctx, bad, 2), AARUF_ERROR_INVALID_FLOPPY_MAPPING) << "pieces too";
+    bad[1]            = zones[1];
+    bad[1].sectorSize = 256;
+    EXPECT_EQ(aaruf_set_floppy_mappings(ctx, bad, 2), AARUF_ERROR_INVALID_FLOPPY_MAPPING) << "another sector size";
+    ASSERT_EQ(aaruf_set_floppy_mappings(ctx, zones, 2), AARUF_STATUS_OK);
+
+    // Every track but cylinder 0 head 1, each stream sector with a bad data CRC, as 2MGUI's always have
+    std::vector<uint8_t> stream;
+    for(uint16_t cylinder = 0; cylinder < 3; cylinder++)
+        for(uint8_t head = 0; head < 2; head++)
+        {
+            const auto     bytes = Pattern(16384, static_cast<uint8_t>(cylinder * 2 + head + 1));
+            const uint16_t taken = cylinder < 2 ? 12313 : 9000;
+            stream.insert(stream.end(), bytes.begin(), bytes.begin() + taken);
+
+            if(cylinder == 0 && head == 1) continue;
+
+            const FloppySectorInfo sector =
+                Sector(cylinder, head, 0, 7, kFloppySectorDataCrcError, SectorStatusErrored, 0, 16384);
+            const FloppyTrackInfo info = Track(head, cylinder, kFloppyEncodingMfm, kFloppyTrackComplete, 500);
+            ASSERT_EQ(aaruf_write_floppy_track(ctx, &info, &sector, 1, bytes.data(), bytes.size()), AARUF_STATUS_OK);
+        }
+
+    const auto by_address = Pattern(128, 0x55);
+    EXPECT_EQ(aaruf_write_sector(ctx, 10, false, by_address.data(), SectorStatusDumped, 128),
+              AARUF_ERROR_INVALID_FLOPPY_MAPPING);
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+    EXPECT_EQ(aaruf_verify_image(ctx), AARUF_STATUS_OK);
+
+    auto read = [&](const uint64_t address, uint8_t *status, int32_t *res) {
+        std::vector<uint8_t> data(128);
+        uint32_t             length = 128;
+        *res                        = aaruf_read_sector(ctx, address, false, data.data(), &length, status);
+        EXPECT_EQ(length, 128u) << address;
+        return data;
+    };
+
+    // The logical sectors touching the missing track are not dumped, and only them
+    for(uint64_t address = 0; address < 525; address++)
+    {
+        uint8_t    status = 0;
+        int32_t    res    = 0;
+        const auto data   = read(address, &status, &res);
+
+        if(address >= 96 && address <= 192)
+        {
+            EXPECT_EQ(res, AARUF_STATUS_SECTOR_NOT_DUMPED) << address;
+            EXPECT_EQ(status, SectorStatusNotDumped) << address;
+            continue;
+        }
+
+        ASSERT_EQ(res, AARUF_STATUS_OK) << address;
+        EXPECT_EQ(status, SectorStatusErrored) << address;
+        EXPECT_EQ(memcmp(data.data(), stream.data() + address * 128, 128), 0) << address;
+    }
+
+    // 288 crosses from cylinder 1 head 0 to head 1, 384 from the first zone to the second. The last partial logical
+    // sector has no address: the next one is the first loose address, a whole stream sector
+    uint8_t  status = 0;
+    uint32_t length = 128;
+    std::vector<uint8_t> data(128);
+    EXPECT_EQ(aaruf_read_sector(ctx, 525, false, data.data(), &length, &status), AARUF_ERROR_BUFFER_TOO_SMALL);
+    EXPECT_EQ(length, 16384u);
+
+    // The stream sectors are whole, at loose addresses
+    const auto layout = Layout(ctx, 0, 2, nullptr);
+    ASSERT_EQ(layout.size(), 1u);
+    EXPECT_EQ(layout[0].addressKind, kFloppyAddressOverflow);
+    EXPECT_EQ(layout[0].length, 16384u);
+    std::vector<uint8_t> physical(16384);
+    length = 16384;
+    ASSERT_EQ(aaruf_read_floppy_sector(ctx, 0, 2, 0, 0, physical.data(), &length, nullptr), AARUF_STATUS_OK);
+    EXPECT_EQ(physical, Pattern(16384, 5));
+
+    // Address to slot: the stream sector holding the first byte
+    uint32_t head     = 0;
+    uint16_t cylinder = 0;
+    uint8_t  subtrack = 0;
+    uint32_t slot     = 99;
+    ASSERT_EQ(aaruf_floppy_address_to_slot(ctx, 288, 0, 0, &head, &cylinder, &subtrack, &slot), AARUF_STATUS_OK);
+    EXPECT_EQ(head, 0u);
+    EXPECT_EQ(cylinder, 1u);
+    EXPECT_EQ(slot, 0u);
+    ASSERT_EQ(aaruf_floppy_address_to_slot(ctx, 384, 0, 0, &head, &cylinder, &subtrack, &slot), AARUF_STATUS_OK);
+    EXPECT_EQ(head, 1u);
+    EXPECT_EQ(cylinder, 1u);
+    EXPECT_EQ(aaruf_floppy_address_to_slot(ctx, 100, 0, 0, &head, &cylinder, &subtrack, &slot),
+              AARUF_ERROR_SECTOR_NOT_FOUND)
+        << "on the missing track";
+
+    // A stream sector's address: the first logical sector that starts in it
+    uint64_t address = 0;
+    ASSERT_EQ(aaruf_floppy_chs_to_address(ctx, 1, 1, 0, &address, nullptr), AARUF_STATUS_OK);
+    EXPECT_EQ(address, 289u);
+    ASSERT_EQ(aaruf_floppy_chs_to_address(ctx, 0, 2, 0, &address, nullptr), AARUF_STATUS_OK);
+    EXPECT_EQ(address, (4u * 12313u + 127u) / 128u);
 
     EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
     remove(kFilename);

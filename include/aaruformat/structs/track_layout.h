@@ -97,6 +97,15 @@ typedef struct TrackLayoutHeader
  * a cylinder has sectorsPerTrack times its heads of them, the logical sector at position p of a cylinder having
  * address firstLba + cylinder * sectorsPerTrack * heads + p, and its piece table says which physical sector holds each
  * one (see TrackLayoutPiece). Such a mapping is Interleaved, and its sizeCode and firstSectorId are 0.
+ *
+ * A mapping with the kFloppyMappingStream flag cuts logical sectors of sectorSize bytes from a byte stream instead, as
+ * 2MGUI does: each track it covers has one stream sector, of ID firstSectorId and size code sizeCode (up to 8), whose
+ * first streamBytes bytes are the track's part of the stream, in cylinder order, every head of a cylinder before the
+ * next (Interleaved); sectorsPerTrack is 1. Its skewTable is the stream's number: the Stream mappings of one number,
+ * by their first cylinder, are zones of one stream, with the same region, firstLba, sectorSize and heads, and
+ * cylinders apart. The stream's addresses start at firstLba and count its whole logical sectors; a logical sector can
+ * cross tracks and zones, and a last partial one has no address. The stream sectors themselves are stored whole at
+ * loose overflow addresses, and the logical sectors are read from them; they cannot be written by address.
  */
 typedef struct TrackLayoutMapping
 {
@@ -113,8 +122,11 @@ typedef struct TrackLayoutMapping
     uint8_t  sizeCode;         ///< Expected N (size code) of the sectors.
     uint8_t  skewTable;        ///< Sector skew table (1-based), 0 for none: see TrackLayoutSkewTable. Piece table
                                ///< (1-based, not 0) when flags has kFloppyMappingPieces: see TrackLayoutPiece.
+                               ///< Stream number (1-based, not 0) when flags has kFloppyMappingStream.
     uint8_t  flags;            ///< FloppyMappingFlags.
-    uint8_t  reserved[5];      ///< Must be 0.
+    uint8_t  reserved0;        ///< Must be 0.
+    uint16_t streamBytes;      ///< Stream mapping: bytes of each track's stream sector in the stream; else 0.
+    uint16_t reserved1;        ///< Must be 0.
 } TrackLayoutMapping;
 
 /**

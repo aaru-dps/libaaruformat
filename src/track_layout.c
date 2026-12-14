@@ -49,6 +49,7 @@ TL_CHECK(mapping_size, sizeof(TrackLayoutMapping) == 32);
 TL_CHECK(mapping_region, offsetof(TrackLayoutMapping, region) == 22);
 TL_CHECK(mapping_skew_table, offsetof(TrackLayoutMapping, skewTable) == 25);
 TL_CHECK(mapping_flags, offsetof(TrackLayoutMapping, flags) == 26);
+TL_CHECK(mapping_stream_bytes, offsetof(TrackLayoutMapping, streamBytes) == 28);
 TL_CHECK(skew_table_size, sizeof(TrackLayoutSkewTable) == 8);
 TL_CHECK(track_size, sizeof(TrackLayoutTrack) == 32);
 TL_CHECK(track_encoding, offsetof(TrackLayoutTrack, encoding) == 16);
@@ -285,6 +286,67 @@ static bool tl_mapping_pieces(const TrackLayoutMapping *mapping)
     return (mapping->flags & kFloppyMappingPieces) != 0;
 }
 
+/** True if a mapping cuts logical sectors from a byte stream, whose number its skewTable is. */
+static bool tl_mapping_stream(const TrackLayoutMapping *mapping)
+{
+    return (mapping->flags & kFloppyMappingStream) != 0;
+}
+
+/** Bytes of its stream a Stream mapping holds: streamBytes of every track it covers. */
+static uint64_t tl_stream_mapping_bytes(const TrackLayoutMapping *mapping)
+{
+    return tl_mapping_tracks(mapping) * mapping->streamBytes;
+}
+
+/** The Stream mappings of a stream number, in stream order (by first cylinder); returns how many there are. */
+static uint32_t tl_stream_members(const TrackLayoutMapping *mappings, const size_t count, const uint8_t number,
+                                  const TrackLayoutMapping **members)
+{
+    uint32_t found = 0;
+
+    for(size_t i = 0; i < count && found < 255; i++)
+    {
+        if(!tl_mapping_stream(&mappings[i]) || mappings[i].skewTable != number) continue;
+
+        uint32_t at = found++;
+
+        while(at > 0 && members[at - 1]->firstCylinder > mappings[i].firstCylinder)
+        {
+            members[at] = members[at - 1];
+            at--;
+        }
+
+        members[at] = &mappings[i];
+    }
+
+    return found;
+}
+
+/** Addresses of a stream: its whole logical sectors. */
+static uint64_t tl_stream_addresses(const TrackLayoutMapping *const *members, const uint32_t count)
+{
+    uint64_t bytes = 0;
+
+    for(uint32_t i = 0; i < count; i++) bytes += tl_stream_mapping_bytes(members[i]);
+
+    return count == 0 || members[0]->sectorSize == 0 ? 0 : bytes / members[0]->sectorSize;
+}
+
+/**
+ * Addresses a mapping adds to its region's run: those of its stream for the first mapping of a stream, none for the
+ * others of it, and its sectors for any other mapping.
+ */
+static uint64_t tl_mapping_addresses(const TrackLayoutMapping *mappings, const size_t count,
+                                     const TrackLayoutMapping *mapping)
+{
+    if(!tl_mapping_stream(mapping)) return tl_mapping_sectors(mapping);
+
+    const TrackLayoutMapping *members[255];
+    const uint32_t            found = tl_stream_members(mappings, count, mapping->skewTable, members);
+
+    return found > 0 && members[0] == mapping ? tl_stream_addresses(members, found) : 0;
+}
+
 /** Logical sectors of each cylinder of a Pieces mapping: sectorsPerTrack for each of its heads. */
 static uint64_t tl_mapping_positions(const TrackLayoutMapping *mapping)
 {
@@ -302,8 +364,9 @@ bool track_layout_mapping_address(const TrackLayoutMapping *mapping, const uint1
     // Sector IDs a mapping covers: one per sector, or one per entry of its skew table, gaps included
     const uint32_t ids = skew != NULL ? skew_entries : mapping->sectorsPerTrack;
 
-    // A Pieces mapping places its sectors through its piece table (see tl_canonical_address())
-    if(tl_mapping_pieces(mapping)) return false;
+    // A Pieces mapping places its sectors through its piece table (see tl_canonical_address()), and the sectors of a
+    // Stream mapping have loose addresses
+    if(tl_mapping_pieces(mapping) || tl_mapping_stream(mapping)) return false;
     if(!tl_mapping_covers_track(mapping, track)) return false;
     if(head < mapping->firstHead || head > mapping->lastHead) return false;
     if(id_sector < mapping->firstSectorId || (uint32_t)id_sector - mapping->firstSectorId >= ids) return false;
@@ -346,7 +409,7 @@ bool track_layout_mapping_location(const TrackLayoutMapping *mapping, const uint
                                    const uint16_t skew_entries, const uint64_t address, uint32_t *head,
                                    uint16_t *track, uint16_t *id_sector)
 {
-    if(tl_mapping_pieces(mapping)) return false;
+    if(tl_mapping_pieces(mapping) || tl_mapping_stream(mapping)) return false;
     if(address < mapping->firstLba || address >= mapping->firstLba + tl_mapping_sectors(mapping)) return false;
 
     const uint64_t step      = mapping->flags & kFloppyMappingDoubleStep ? 2 : 1;
@@ -397,7 +460,7 @@ const uint16_t *track_layout_mapping_skew(const aaruformat_context *ctx, const T
 {
     *entries = 0;
 
-    if(mapping->skewTable == 0 || tl_mapping_pieces(mapping)) return NULL;
+    if(mapping->skewTable == 0 || tl_mapping_pieces(mapping) || tl_mapping_stream(mapping)) return NULL;
 
     *entries = ctx->floppy_skew_entries[mapping->skewTable - 1];
     return ctx->floppy_skew_tables[mapping->skewTable - 1];
@@ -420,7 +483,9 @@ uint32_t track_layout_nominal_size(const aaruformat_context *ctx, const uint64_t
 
         if((mapping->region == kFloppyMappingRegionOverflow) != overflow) continue;
 
-        if(relative >= mapping->firstLba && relative - mapping->firstLba < tl_mapping_sectors(mapping))
+        if(relative >= mapping->firstLba &&
+           relative - mapping->firstLba <
+               tl_mapping_addresses(ctx->floppy_mappings, ctx->floppy_mapping_count, mapping))
             return mapping->sectorSize;
     }
 
@@ -635,10 +700,23 @@ static bool tl_mapping_well_formed(const TrackLayoutMapping *mapping)
     if((uint32_t)mapping->firstSectorId + mapping->sectorsPerTrack - 1 > 0xFFFF) return false;
     if(mapping->region > kFloppyMappingRegionOverflow) return false;
     if(mapping->order > kFloppyTrackOrderSidesSerpentine) return false;
-    if(mapping->sizeCode > 7) return false;
+    // A stream sector can be of 32 KiB, size code 8, as 2MGUI's on extra density disks
+    if(mapping->sizeCode > (tl_mapping_stream(mapping) ? 8 : 7)) return false;
 
     if(mapping->flags & ~(kFloppyMappingAnyIdCylinder | kFloppyMappingAnyIdHead | kFloppyMappingDoubleStep |
-                          kFloppyMappingPieces))
+                          kFloppyMappingPieces | kFloppyMappingStream))
+        return false;
+
+    // A Stream mapping takes from each track's stream sector, one sector ID, at least a byte and at most all of it,
+    // in cylinder order; its skewTable is its stream's number
+    if(tl_mapping_stream(mapping))
+    {
+        if(tl_mapping_pieces(mapping) || mapping->order != kFloppyTrackOrderInterleaved ||
+           mapping->sectorsPerTrack != 1 || mapping->skewTable == 0 || mapping->streamBytes == 0 ||
+           mapping->streamBytes > 128U << mapping->sizeCode)
+            return false;
+    }
+    else if(mapping->streamBytes != 0)
         return false;
 
     // A Pieces mapping numbers its cylinders one after the other, its piece table placing the logical sectors of
@@ -652,11 +730,12 @@ static bool tl_mapping_well_formed(const TrackLayoutMapping *mapping)
     if(mapping->flags & kFloppyMappingDoubleStep && (mapping->lastCylinder - mapping->firstCylinder) % 2 != 0)
         return false;
 
-    for(int i = 0; i < 5; i++)
-        if(mapping->reserved[i] != 0) return false;
+    if(mapping->reserved0 != 0 || mapping->reserved1 != 0) return false;
 
-    // The last address must not overflow 64 bits
-    if(mapping->firstLba > UINT64_MAX - tl_mapping_sectors(mapping)) return false;
+    // The last address must not overflow 64 bits (a stream has fewer addresses than bytes)
+    if(mapping->firstLba >
+       UINT64_MAX - (tl_mapping_stream(mapping) ? tl_stream_mapping_bytes(mapping) : tl_mapping_sectors(mapping)))
+        return false;
 
     return true;
 }
@@ -708,6 +787,28 @@ static bool tl_validate_mappings(const TrackLayoutMapping *mappings, const size_
 
             if(pieces == NULL || entries == 0 || !tl_pieces_fit_mapping(&mappings[i], pieces, entries)) return false;
         }
+        // The zones of a stream: same region, first address, logical sector size and heads, cylinders apart, and at
+        // least one logical sector in all
+        else if(tl_mapping_stream(&mappings[i]))
+        {
+            const TrackLayoutMapping *members[255];
+            const uint32_t            found = tl_stream_members(mappings, count, mappings[i].skewTable, members);
+
+            if(tl_stream_addresses(members, found) == 0) return false;
+
+            for(uint32_t m = 1; m < found; m++)
+            {
+                const TrackLayoutMapping *first = members[0];
+                const TrackLayoutMapping *zone  = members[m];
+
+                if(zone->region != first->region || zone->firstLba != first->firstLba ||
+                   zone->sectorSize != first->sectorSize || zone->firstHead != first->firstHead ||
+                   zone->lastHead != first->lastHead || members[m - 1]->lastCylinder >= zone->firstCylinder)
+                    return false;
+            }
+
+            if(members[0]->firstLba > UINT64_MAX - tl_stream_addresses(members, found)) return false;
+        }
         // A skew table must exist, have a position for every sector of the mapping, and its last ID fit in 16 bits
         else if(mappings[i].skewTable != 0)
         {
@@ -729,8 +830,8 @@ static bool tl_validate_mappings(const TrackLayoutMapping *mappings, const size_
             // sector ID of its tracks and heads
             uint32_t first_a = a->firstSectorId;
             uint32_t first_b = b->firstSectorId;
-            const bool skew_a = a->skewTable != 0 && !tl_mapping_pieces(a);
-            const bool skew_b = b->skewTable != 0 && !tl_mapping_pieces(b);
+            const bool skew_a = a->skewTable != 0 && !tl_mapping_pieces(a) && !tl_mapping_stream(a);
+            const bool skew_b = b->skewTable != 0 && !tl_mapping_pieces(b) && !tl_mapping_stream(b);
             uint32_t   last_a = first_a + (skew_a ? skew_entries[a->skewTable - 1] : a->sectorsPerTrack) - 1;
             uint32_t   last_b = first_b + (skew_b ? skew_entries[b->skewTable - 1] : b->sectorsPerTrack) - 1;
 
@@ -753,6 +854,11 @@ static bool tl_validate_mappings(const TrackLayoutMapping *mappings, const size_
         }
     }
 
+    // Addresses each mapping adds to its region's run, a stream's counted once
+    uint64_t addresses[255];
+
+    for(size_t i = 0; i < count; i++) addresses[i] = tl_mapping_addresses(mappings, count, &mappings[i]);
+
     // Within each region the addresses form one run from 0, with no gap and no overlap: following the mappings by
     // their first address, each one must start where the previous one ends
     for(uint8_t region = kFloppyMappingRegionUser; region <= kFloppyMappingRegionOverflow; region++)
@@ -764,8 +870,9 @@ static bool tl_validate_mappings(const TrackLayoutMapping *mappings, const size_
         {
             const TrackLayoutMapping *next = NULL;
 
+            // The zones of a stream after its first add no addresses: the first holds the stream's
             for(size_t i = 0; i < count; i++)
-                if(mappings[i].region == region && mappings[i].firstLba == end)
+                if(mappings[i].region == region && mappings[i].firstLba == end && addresses[i] > 0)
                 {
                     if(next != NULL) return false;  // Two mappings start at the same address
 
@@ -774,7 +881,7 @@ static bool tl_validate_mappings(const TrackLayoutMapping *mappings, const size_
 
             if(next == NULL) break;
 
-            end += tl_mapping_sectors(next);
+            end += addresses[next - mappings];
             reached++;
         }
 
@@ -782,7 +889,7 @@ static bool tl_validate_mappings(const TrackLayoutMapping *mappings, const size_
         size_t in_region = 0;
 
         for(size_t i = 0; i < count; i++)
-            if(mappings[i].region == region) in_region++;
+            if(mappings[i].region == region && addresses[i] > 0) in_region++;
 
         if(reached != in_region) return false;
 
@@ -1276,15 +1383,221 @@ bool track_layout_alias_source(const aaruformat_context *ctx, const uint64_t sec
     return true;
 }
 
+/** Where an address of the ordinary API is in a byte stream. */
+typedef struct
+{
+    const TrackLayoutMapping *members[255];  ///< The stream's mappings, in stream order.
+    uint32_t                  count;         ///< Number of them.
+    uint64_t                  sector;        ///< Logical sector of the stream the address is.
+} TlStreamLocation;
+
+/** Finds the byte stream that has an address of the ordinary API. False if no stream has it. */
+static bool tl_stream_location(const aaruformat_context *ctx, const uint64_t address, TlStreamLocation *location)
+{
+    if(ctx->floppy_mapping_count == 0) return false;
+
+    const bool     overflow = address >= ctx->image_info.Sectors;
+    const uint64_t relative = overflow ? address - ctx->image_info.Sectors : address;
+
+    for(uint8_t i = 0; i < ctx->floppy_mapping_count; i++)
+    {
+        const TrackLayoutMapping *mapping = &ctx->floppy_mappings[i];
+
+        if(!tl_mapping_stream(mapping) || (mapping->region == kFloppyMappingRegionOverflow) != overflow) continue;
+        if(relative < mapping->firstLba) continue;
+
+        location->count = tl_stream_members(ctx->floppy_mappings, ctx->floppy_mapping_count, mapping->skewTable,
+                                            location->members);
+
+        // Each stream once, through its first zone
+        if(location->members[0] != mapping) continue;
+
+        if(relative - mapping->firstLba >= tl_stream_addresses(location->members, location->count)) continue;
+
+        location->sector = relative - mapping->firstLba;
+        return true;
+    }
+
+    return false;
+}
+
+/** The zone, physical track and head of a byte of a stream, and its offset in that track's stream sector. */
+static bool tl_stream_byte(const TlStreamLocation *location, uint64_t byte, const TrackLayoutMapping **zone,
+                           uint16_t *track, uint32_t *head, uint32_t *offset)
+{
+    for(uint32_t i = 0; i < location->count; i++)
+    {
+        const TrackLayoutMapping *mapping = location->members[i];
+        const uint64_t            bytes   = tl_stream_mapping_bytes(mapping);
+
+        if(byte >= bytes)
+        {
+            byte -= bytes;
+            continue;
+        }
+
+        const uint64_t heads = (uint64_t)mapping->lastHead - mapping->firstHead + 1;
+        const uint64_t step  = mapping->flags & kFloppyMappingDoubleStep ? 2 : 1;
+        const uint64_t index = byte / mapping->streamBytes;
+
+        *zone   = mapping;
+        *track  = (uint16_t)(mapping->firstCylinder + index / heads * step);
+        *head   = (uint32_t)(mapping->firstHead + index % heads);
+        *offset = (uint32_t)(byte % mapping->streamBytes);
+        return true;
+    }
+
+    return false;
+}
+
 /**
- * True if an address of the ordinary API cannot be written by address: an alias of a piece table has no physical
- * sector of its own.
+ * Slot of the stream sector of a track a Stream mapping covers: the first sector in physical order with a data field
+ * whose ID has the mapping's sector ID and size code, and its cylinder and head unless the mapping does not check
+ * them. False if the track has no layout or no such sector.
+ */
+static bool tl_stream_slot(const aaruformat_context *ctx, const TrackLayoutMapping *mapping, const uint32_t head,
+                           const uint16_t track, uint32_t *slot)
+{
+    const TrackLayoutTrackEntry *entry = track_layout_find(ctx, head, track, 0);
+
+    for(uint32_t i = 0; entry != NULL && i < entry->info.sectorCount; i++)
+    {
+        const TrackLayoutSector *record = &entry->sectors[i];
+
+        if(record->ddtIndex == UINT64_MAX || record->flags & kFloppySectorNoIdField) continue;
+        if(record->idSector != mapping->firstSectorId || record->idSizeCode != mapping->sizeCode) continue;
+        if(!(mapping->flags & kFloppyMappingAnyIdCylinder) &&
+           record->idCylinder != tl_mapping_id_cylinder(mapping, track))
+            continue;
+        if(!(mapping->flags & kFloppyMappingAnyIdHead) && record->idHead != head) continue;
+
+        *slot = i;
+        return true;
+    }
+
+    return false;
+}
+
+/**
+ * Reads a logical sector of a byte stream, if an address of the ordinary API is one, from the stream sectors of the
+ * tracks it crosses: not dumped if any of them is missing, not dumped, or shorter than the bytes the stream takes
+ * from it; otherwise with their status when they all have the same one, or Errored when they differ. The long form of
+ * such a logical sector is its data. False if the address is no stream's; true with result set otherwise, with the
+ * contract of aaruf_read_sector().
+ */
+bool track_layout_stream_read(aaruformat_context *ctx, const uint64_t sector_address, uint8_t *data,
+                              uint32_t *length, uint8_t *sector_status, int32_t *result)
+{
+    TlStreamLocation location;
+
+    if(!tl_stream_location(ctx, sector_address, &location)) return false;
+
+    const uint32_t size     = location.members[0]->sectorSize;
+    uint8_t       *logical  = malloc(size);
+    uint8_t       *physical = NULL;
+    uint64_t       byte     = location.sector * size;
+    uint32_t       done     = 0;
+    bool           dumped   = true;
+    bool           differ   = false;
+    uint8_t        first    = SectorStatusNotDumped;
+    int32_t        res      = logical == NULL ? AARUF_ERROR_NOT_ENOUGH_MEMORY : AARUF_STATUS_OK;
+
+    while(res == AARUF_STATUS_OK && dumped && done < size)
+    {
+        const TrackLayoutMapping *zone   = NULL;
+        uint16_t                  track  = 0;
+        uint32_t                  head   = 0;
+        uint32_t                  offset = 0;
+        uint32_t                  slot   = 0;
+
+        if(!tl_stream_byte(&location, byte, &zone, &track, &head, &offset) ||
+           !tl_stream_slot(ctx, zone, head, track, &slot))
+        {
+            dumped = false;
+            break;
+        }
+
+        const uint32_t chunk   = size - done < zone->streamBytes - offset ? size - done : zone->streamBytes - offset;
+        const TrackLayoutTrackEntry *entry   = track_layout_find(ctx, head, track, 0);
+        const uint64_t               address = tl_address_of_index(ctx, entry->sectors[slot].ddtIndex);
+        uint32_t                     sector_length = 0;
+        uint8_t                      status        = SectorStatusNotDumped;
+
+        res = aaruf_read_sector(ctx, address, false, NULL, &sector_length, &status);
+
+        if(res == AARUF_STATUS_SECTOR_NOT_DUMPED || sector_length < offset + chunk)
+        {
+            res    = AARUF_STATUS_OK;
+            dumped = false;
+            break;
+        }
+
+        if(res != AARUF_ERROR_BUFFER_TOO_SMALL && res != AARUF_STATUS_OK) break;
+
+        uint8_t *grown = realloc(physical, sector_length);
+
+        if(grown == NULL)
+        {
+            res = AARUF_ERROR_NOT_ENOUGH_MEMORY;
+            break;
+        }
+
+        physical = grown;
+        res      = aaruf_read_sector(ctx, address, false, physical, &sector_length, &status);
+
+        if(res != AARUF_STATUS_OK) break;
+
+        memcpy(logical + done, physical + offset, chunk);
+
+        if(done == 0)
+            first = status;
+        else if(status != first)
+            differ = true;
+
+        done += chunk;
+        byte += chunk;
+    }
+
+    free(physical);
+
+    if(res != AARUF_STATUS_OK)
+        *result = res;
+    else if(!dumped)
+    {
+        *sector_status = SectorStatusNotDumped;
+        *length        = size;
+        *result        = AARUF_STATUS_SECTOR_NOT_DUMPED;
+    }
+    else
+    {
+        *sector_status = differ ? SectorStatusErrored : first;
+
+        if(data == NULL || *length < size)
+            *result = AARUF_ERROR_BUFFER_TOO_SMALL;
+        else
+        {
+            memcpy(data, logical, size);
+            *result = AARUF_STATUS_OK;
+        }
+
+        *length = size;
+    }
+
+    free(logical);
+    return true;
+}
+
+/**
+ * True if an address of the ordinary API cannot be written by address: an alias of a piece table, or a logical
+ * sector of a byte stream, have no physical sector of their own.
  */
 bool track_layout_unwritable(const aaruformat_context *ctx, const uint64_t sector_address)
 {
-    uint64_t source;
+    uint64_t         source;
+    TlStreamLocation location;
 
-    return track_layout_alias_source(ctx, sector_address, &source);
+    return track_layout_alias_source(ctx, sector_address, &source) ||
+           tl_stream_location(ctx, sector_address, &location);
 }
 
 /**
@@ -2866,7 +3179,8 @@ AARU_EXPORT int32_t AARU_CALL aaruf_read_floppy_track_long(void *context, const 
  * @brief Gets the address a mapping gives a sector ID of a physical track (subtrack 0).
  *
  * Under a Pieces mapping, it is the address of the first logical sector the physical sector holds; the sector ID is
- * enough to find it, whatever its size code.
+ * enough to find it, whatever its size code. For the stream sector of a Stream mapping, which has a loose address, it
+ * is the address of the first logical sector that starts in it (not found if none does).
  *
  * @param address Receives the address for the ordinary API (overflow ones are after the user sectors).
  * @param address_kind Receives the FloppyAddressKind (User or Overflow); may be NULL.
@@ -2890,6 +3204,40 @@ AARU_EXPORT int32_t AARU_CALL aaruf_floppy_chs_to_address(const void *context, c
     sector.idHead     = (uint8_t)head;
     sector.idSector   = id_sector;
 
+    // The stream sector of a Stream mapping: the first logical sector that starts in it
+    for(uint8_t i = 0; head <= UINT8_MAX && i < ctx->floppy_mapping_count; i++)
+    {
+        const TrackLayoutMapping *mapping = &ctx->floppy_mappings[i];
+
+        if(!tl_mapping_stream(mapping) || !tl_mapping_covers_track(mapping, track) || head < mapping->firstHead ||
+           head > mapping->lastHead || id_sector != mapping->firstSectorId)
+            continue;
+
+        const TrackLayoutMapping *members[255];
+        const uint32_t found = tl_stream_members(ctx->floppy_mappings, ctx->floppy_mapping_count, mapping->skewTable,
+                                                 members);
+        const uint64_t step  = mapping->flags & kFloppyMappingDoubleStep ? 2 : 1;
+        const uint64_t heads = (uint64_t)mapping->lastHead - mapping->firstHead + 1;
+        uint64_t       start = ((track - mapping->firstCylinder) / step * heads + head - mapping->firstHead) *
+                         mapping->streamBytes;
+
+        for(uint32_t m = 0; m < found && members[m] != mapping; m++) start += tl_stream_mapping_bytes(members[m]);
+
+        const uint32_t size   = members[0]->sectorSize;
+        const uint64_t sector = (start + size - 1) / size;
+
+        if(sector * size >= start + mapping->streamBytes || sector >= tl_stream_addresses(members, found))
+            return AARUF_ERROR_SECTOR_NOT_FOUND;
+
+        *address = members[0]->firstLba + sector;
+        if(members[0]->region == kFloppyMappingRegionOverflow) *address += ctx->image_info.Sectors;
+
+        if(address_kind != NULL)
+            *address_kind = *address >= ctx->image_info.Sectors ? kFloppyAddressOverflow : kFloppyAddressUser;
+
+        return AARUF_STATUS_OK;
+    }
+
     // Under a Pieces mapping the sector ID names one sector of the head, whatever its size
     TlPieceSpan span;
 
@@ -2907,7 +3255,7 @@ AARU_EXPORT int32_t AARU_CALL aaruf_floppy_chs_to_address(const void *context, c
  *
  * Under a Pieces mapping, an address a Sector piece holds is in that physical sector, at the logical sector its
  * position less the piece's first one; an Alias address is in the sector its source is in; an address no piece holds
- * is in none.
+ * is in none. A logical sector of a byte stream is in the stream sector holding its first byte.
  *
  * @retval AARUF_STATUS_OK head, track, subtrack and slot are set.
  * @retval AARUF_ERROR_SECTOR_NOT_FOUND No track layout record has that address and twin.
@@ -2931,6 +3279,27 @@ AARU_EXPORT int32_t AARU_CALL aaruf_floppy_address_to_slot(const void *context, 
     // the record of that sector is at the address of its first logical sector
     uint64_t        target = address;
     TlPieceLocation location;
+
+    // A logical sector of a byte stream is in the stream sector holding its first byte
+    TlStreamLocation stream;
+
+    if(twin_index == 0 && tl_stream_location(ctx, address, &stream))
+    {
+        const TrackLayoutMapping *zone        = NULL;
+        uint16_t                  stream_track = 0;
+        uint32_t                  stream_head  = 0;
+        uint32_t                  offset       = 0;
+
+        if(!tl_stream_byte(&stream, stream.sector * stream.members[0]->sectorSize, &zone, &stream_track, &stream_head,
+                           &offset) ||
+           !tl_stream_slot(ctx, zone, stream_head, stream_track, slot))
+            return AARUF_ERROR_SECTOR_NOT_FOUND;
+
+        *head     = stream_head;
+        *track    = stream_track;
+        *subtrack = 0;
+        return AARUF_STATUS_OK;
+    }
 
     if(twin_index == 0 && tl_piece_location(ctx, address, &location))
     {

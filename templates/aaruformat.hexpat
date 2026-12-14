@@ -1348,7 +1348,8 @@ bitfield FloppyMappingFlags
     anyIdHead     : 1;
     doubleStep    : 1;
     pieces        : 1;
-    reserved      : 4;
+    stream        : 1;
+    reserved      : 3;
 };
 
 enum FloppyPieceKind : u8
@@ -1397,7 +1398,9 @@ struct TrackLayoutMapping
     u8                  sizeCode;
     u8                  skewTable;
     FloppyMappingFlags  flags;
-    u8                  reserved[5];
+    u8                  reserved0;
+    u16                 streamBytes;
+    u16                 reserved1;
 };
 
 struct TrackLayoutSkewTable
