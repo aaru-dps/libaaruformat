@@ -833,6 +833,20 @@ typedef enum
     MetaFloppy_Mod_I = 820,  ///< 5.25", SS, DD, 35 tracks, 16 spt, 256 bytes/sector, MFM, 48 tpi, ???rpm
     HF12 = 823,  ///< HyperFlex (12Mb), 5.25", DS, 301 tracks, 78 spt, 256 bytes/sector, MFM, 333 tpi, 600rpm
     HF24 = 824,  ///< HyperFlex (24Mb), 5.25", DS, 506 tracks, 78 spt, 256 bytes/sector, MFM, 666 tpi, 720rpm
+    THOMSON_35_SS_DD   = 825,  ///< Thomson TO/MO 3.5", SS, DD, 80 tracks, 16 spt, 256 bytes/sector, MFM, sectors from 1
+    THOMSON_525_SS_DD  = 826,  ///< Thomson TO/MO 5.25", SS, DD, 40 tracks, 16 spt, 256 bytes/sector, MFM, from 1
+    THOMSON_525_SS_SD  = 827,  ///< Thomson TO/MO 5.25", SS, SD, 40 tracks, 16 spt, 128 bytes/sector, FM, sectors from 1
+    TRDOS_525_DS_DD    = 828,  ///< ZX Spectrum TR-DOS 5.25", DS, DD, 80 tracks, 16 spt, 256 bytes/sector, MFM
+    TRDOS_35_DS_DD     = 829,  ///< ZX Spectrum TR-DOS 3.5", DS, DD, 80 tracks, 16 spt, 256 bytes/sector, MFM
+    TRS80_525_SS_SD_35 = 830,  ///< TRS-80 Model I 5.25", SS, SD, 35 tracks, 10 spt, 256 bytes/sector, FM, from 0
+    TRS80_525_SS_SD_40 = 831,  ///< TRS-80 Model I 5.25", SS, SD, 40 tracks, 10 spt, 256 bytes/sector, FM, from 0
+    TRS80_525_SS_DD    = 832,  ///< TRS-80 Model III/4 5.25", SS, DD, 40 tracks, 18 spt, 256 bytes/sector, MFM, from 0
+    TRS80_525_DS_DD    = 833,  ///< TRS-80 Model 4 5.25", DS, DD, 40 tracks, 18 spt, 256 bytes/sector, MFM, from 0
+    HP_35_SS_DD        = 834,  ///< HP 9121 3.5", SS, DD, 66 tracks, 16 spt, 256 bytes/sector, MFM, sectors from 0
+    HP_35_DS_DD        = 835,  ///< HP 9122 3.5", DS, DD, 77 tracks, 16 spt, 256 bytes/sector, MFM, sectors from 0
+    KAYPRO_525_SS_DD   = 836,  ///< Kaypro II 5.25", SS, DD, 40 tracks, 10 spt, 512 bytes/sector, MFM, sectors from 0
+    OSBORNE_525_SS_SD  = 837,  ///< Osborne 1 5.25", SS, SD, 40 tracks, 10 spt, 256 bytes/sector, FM, sectors from 1
+    OSBORNE_525_SS_DD  = 838,  ///< Osborne 5.25", SS, DD, 40 tracks, 5 spt, 1024 bytes/sector, MFM, sectors from 1
     // More floppy formats, types 820 to deprecated
 
     AtariLynxCard        = 821,  ///< Atari Lynx card
