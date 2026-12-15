@@ -1597,6 +1597,12 @@ const char *media_type_to_string(MediaType type)
             return "Coleco Adam 5.25\" single-sided floppy";
         case ADAM_525_DS_DD:
             return "Coleco Adam 5.25\" double-sided floppy";
+        case EMU_525_SS_SD:
+            return "E-mu Emulator 5.25\" floppy";
+        case EMU_525_DS_SD:
+            return "E-mu Emulator II 5.25\" floppy";
+        case EMU_35_DS_SD:
+            return "E-mu SP-1200 3.5\" floppy";
 
         case AtariLynxCard:
             return "Atari Lynx card";

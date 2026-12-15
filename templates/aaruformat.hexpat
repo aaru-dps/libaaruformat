@@ -649,6 +649,9 @@ enum MediaType : u32
     KAYPRO_525_DS_DD   = 839,
     ADAM_525_SS_DD     = 840,
     ADAM_525_DS_DD     = 841,
+    EMU_525_SS_SD      = 842,
+    EMU_525_DS_SD      = 843,
+    EMU_35_DS_SD       = 844,
 
     AtariLynxCard        = 821,
     AtariJaguarCartridge = 822

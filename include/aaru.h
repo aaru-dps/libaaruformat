@@ -850,6 +850,9 @@ typedef enum
     KAYPRO_525_DS_DD   = 839,  ///< Kaypro 4 5.25", DS, DD, 40 tracks, 10 spt, 512 bytes/sector, MFM, side 1 from 10
     ADAM_525_SS_DD     = 840,  ///< Coleco Adam 5.25", SS, DD, 40 tracks, 8 spt, 512 bytes/sector, MFM, sectors from 1
     ADAM_525_DS_DD     = 841,  ///< Coleco Adam 5.25", DS, DD, 40 tracks, 8 spt, 512 bytes/sector, MFM, sectors from 1
+    EMU_525_SS_SD      = 842,  ///< E-mu Emulator 5.25", SS, 35 tracks, 1 spt, 3584 bytes/sector, E-mu FM, ID = track
+    EMU_525_DS_SD      = 843,  ///< E-mu Emulator II 5.25", DS, 80 tracks, 1 spt, 3584 bytes/sector, ID = 2 × cyl + head
+    EMU_35_DS_SD       = 844,  ///< E-mu SP-1200 3.5", DS, 80 tracks, 1 spt, 3584 bytes/sector, as the Emulator II's
     // More floppy formats, types 820 to deprecated
 
     AtariLynxCard        = 821,  ///< Atari Lynx card
