@@ -1392,6 +1392,57 @@ TEST_F(TrackLayoutFixture, IdCylinderFromOneMapping)
     remove(kFilename);
 }
 
+/// E-mu Emulator II disks number their tracks 2 × cylinder + head: a mapping with IdCylinderIsTrack covers sectors whose
+/// ID cylinder is that logical track number, and not those whose ID cylinder is the physical track.
+TEST_F(TrackLayoutFixture, IdCylinderIsTrackMapping)
+{
+    const char *kFilename = "test_track_layout_id_cylinder_is_track.aif";
+
+    TrackLayoutMapping mapping = Mapping(0, kFloppyMappingRegionUser, 0, 79, 0, 1, 1, 1);
+    mapping.flags              = kFloppyMappingIdCylinderIsTrack;
+
+    void *ctx = Create(kFilename, DOS_35_DS_DD_9, 160, 160);
+    ASSERT_NE(ctx, nullptr);
+    ASSERT_EQ(aaruf_set_floppy_mappings(ctx, &mapping, 1), AARUF_STATUS_OK);
+
+    // Physical track 40 of head 1 holds a sector whose ID says 81, then one whose ID says 40, as Emulator I's would
+    std::vector<FloppySectorInfo> sectors;
+    std::vector<uint8_t>          data;
+    for(uint16_t cylinder : {81, 40})
+    {
+        const auto bytes = Pattern(512, static_cast<uint8_t>(cylinder));
+        sectors.push_back(
+            Sector(cylinder, 1, 1, 2, 0, SectorStatusDumped, static_cast<uint32_t>(data.size()), 512));
+        data.insert(data.end(), bytes.begin(), bytes.end());
+    }
+    const FloppyTrackInfo info = Track(1, 40);
+    ASSERT_EQ(aaruf_write_floppy_track(ctx, &info, sectors.data(), sectors.size(), data.data(), data.size()),
+              AARUF_STATUS_OK);
+
+    // Written by address, logical track 15 goes to physical track 7 of head 1 with its ID saying 15
+    const auto by_address = Pattern(512, 0x77);
+    ASSERT_EQ(aaruf_write_sector(ctx, 15, false, by_address.data(), SectorStatusDumped, 512), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+    EXPECT_EQ(aaruf_verify_image(ctx), AARUF_STATUS_OK);
+
+    auto layout = Layout(ctx, 1, 40, nullptr);
+    ASSERT_EQ(layout.size(), 2u);
+    EXPECT_EQ(layout[0].addressKind, kFloppyAddressUser);
+    EXPECT_EQ(layout[0].sectorAddress, 81u);
+    EXPECT_EQ(layout[1].addressKind, kFloppyAddressOverflow);
+
+    layout = Layout(ctx, 1, 7, nullptr);
+    ASSERT_EQ(layout.size(), 1u);
+    EXPECT_EQ(layout[0].idCylinder, 15u);
+    EXPECT_EQ(layout[0].sectorAddress, 15u);
+
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}
+
 /// A 40-track disk read in an 80-track drive: a double stepped mapping covers every other physical track, whose IDs
 /// give half of it as their cylinder, and leaves the tracks in between to other mappings.
 TEST_F(TrackLayoutFixture, DoubleStepMapping)

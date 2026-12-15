@@ -263,12 +263,15 @@ static bool tl_mapping_covers_track(const TrackLayoutMapping *mapping, const uin
 }
 
 /**
- * Cylinder the ID fields of a physical track a mapping covers give: the track, or half of it, double stepped; one more
+ * Cylinder the ID fields of a physical track and head a mapping covers give: the track, or half of it, double stepped;
+ * the logical track number, 2 × cylinder + head, when the system numbers its tracks so (E-mu Emulator II); one more
  * when the system counts its tracks from 1.
  */
-static uint16_t tl_mapping_id_cylinder(const TrackLayoutMapping *mapping, const uint16_t track)
+static uint16_t tl_mapping_id_cylinder(const TrackLayoutMapping *mapping, const uint16_t track, const uint32_t head)
 {
-    const uint16_t cylinder = mapping->flags & kFloppyMappingDoubleStep ? (uint16_t)(track / 2) : track;
+    uint16_t cylinder = mapping->flags & kFloppyMappingDoubleStep ? (uint16_t)(track / 2) : track;
+
+    if(mapping->flags & kFloppyMappingIdCylinderIsTrack) cylinder = (uint16_t)(cylinder * 2 + head);
 
     return mapping->flags & kFloppyMappingIdCylinderFromOne ? (uint16_t)(cylinder + 1) : cylinder;
 }
@@ -709,7 +712,8 @@ static bool tl_mapping_well_formed(const TrackLayoutMapping *mapping)
     if(mapping->sizeCode > (tl_mapping_stream(mapping) ? 8 : 7)) return false;
 
     if(mapping->flags & ~(kFloppyMappingAnyIdCylinder | kFloppyMappingAnyIdHead | kFloppyMappingDoubleStep |
-                          kFloppyMappingPieces | kFloppyMappingStream | kFloppyMappingIdCylinderFromOne))
+                          kFloppyMappingPieces | kFloppyMappingStream | kFloppyMappingIdCylinderFromOne |
+                          kFloppyMappingIdCylinderIsTrack))
         return false;
 
     // A Stream mapping takes from each track's stream sector, one sector ID, at least a byte and at most all of it,
@@ -1497,7 +1501,7 @@ static bool tl_stream_slot(const aaruformat_context *ctx, const TrackLayoutMappi
         if(record->ddtIndex == UINT64_MAX || record->flags & kFloppySectorNoIdField) continue;
         if(record->idSector != mapping->firstSectorId || record->idSizeCode != mapping->sizeCode) continue;
         if(!(mapping->flags & kFloppyMappingAnyIdCylinder) &&
-           record->idCylinder != tl_mapping_id_cylinder(mapping, track))
+           record->idCylinder != tl_mapping_id_cylinder(mapping, track, head))
             continue;
         if(!(mapping->flags & kFloppyMappingAnyIdHead) && record->idHead != head) continue;
 
@@ -1677,7 +1681,7 @@ static bool tl_canonical_address(const aaruformat_context *ctx, const uint32_t h
 
         // The ID's cylinder and head must be the physical ones, unless the mapping does not check them
         if(!(mapping->flags & kFloppyMappingAnyIdCylinder) &&
-           sector->idCylinder != tl_mapping_id_cylinder(mapping, track))
+           sector->idCylinder != tl_mapping_id_cylinder(mapping, track, head))
             continue;
         if(!(mapping->flags & kFloppyMappingAnyIdHead) && sector->idHead != head) continue;
 
@@ -2640,7 +2644,8 @@ void track_layout_note_lba_write(aaruformat_context *ctx, const uint64_t sector_
 
         tl_add_generated_record(ctx, (uint32_t)mapping->firstHead + piece->head, track,
                                 tl_index_of_address(ctx, location.base + piece->firstPosition),
-                                tl_mapping_id_cylinder(mapping, track), piece->sectorId, piece->sizeCode);
+                                tl_mapping_id_cylinder(mapping, track, (uint32_t)mapping->firstHead + piece->head),
+                                piece->sectorId, piece->sizeCode);
         return;
     }
 
@@ -2662,7 +2667,7 @@ void track_layout_note_lba_write(aaruformat_context *ctx, const uint64_t sector_
             continue;
 
         tl_add_generated_record(ctx, head, track, tl_index_of_address(ctx, sector_address),
-                                tl_mapping_id_cylinder(mapping, track), id_sector, mapping->sizeCode);
+                                tl_mapping_id_cylinder(mapping, track, head), id_sector, mapping->sizeCode);
         return;
     }
 }

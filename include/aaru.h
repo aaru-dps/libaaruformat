@@ -1215,7 +1215,8 @@ typedef enum
     kFloppyMappingDoubleStep        = 0x04,  ///< Every other physical track, from the first; ID cylinder = track / 2
     kFloppyMappingPieces            = 0x08,  ///< Logical sectors placed by a piece table (skewTable names it)
     kFloppyMappingStream            = 0x10,  ///< Logical sectors cut from a byte stream (skewTable is its number)
-    kFloppyMappingIdCylinderFromOne = 0x20  ///< The ID cylinder counts from 1: the physical one plus one (Commodore)
+    kFloppyMappingIdCylinderFromOne = 0x20,  ///< The ID cylinder counts from 1: the physical one plus one (Commodore)
+    kFloppyMappingIdCylinderIsTrack = 0x40   ///< The ID cylinder is the logical track, 2 × cylinder + head (E-mu)
 } FloppyMappingFlags;
 
 /** \enum FloppyPieceKind
