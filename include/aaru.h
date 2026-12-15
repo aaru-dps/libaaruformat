@@ -853,8 +853,8 @@ typedef enum
     EMU_525_SS_SD      = 842,  ///< E-mu Emulator 5.25", SS, 35 tracks, 1 spt, 3584 bytes/sector, E-mu FM, ID = track
     EMU_525_DS_SD      = 843,  ///< E-mu Emulator II 5.25", DS, 80 tracks, 1 spt, 3584 bytes/sector, ID = 2 × cyl + head
     EMU_35_DS_SD       = 844,  ///< E-mu SP-1200 3.5", DS, 80 tracks, 1 spt, 3584 bytes/sector, as the Emulator II's
-    ARBURG_DATA        = 845,  ///< Arburg data disk, DS, 80 tracks, one 2560-byte block a track with no ID field
-    ARBURG_SYSTEM      = 846,  ///< Arburg system disk, DS, 80 tracks, one 3840-byte block a track, no ID field
+    ARBURG_DATA        = 845,  ///< Arburg data 3.5", DS, 80 tracks, one 2560-byte block a track with no ID field
+    ARBURG_SYSTEM      = 846,  ///< Arburg system 3.5", DS, 80 tracks, one 3840-byte block a track, no ID field
     // More floppy formats, types 820 to deprecated
 
     AtariLynxCard        = 821,  ///< Atari Lynx card
