@@ -1593,6 +1593,10 @@ const char *media_type_to_string(MediaType type)
             return "Osborne 5.25\" double density floppy";
         case KAYPRO_525_DS_DD:
             return "Kaypro 4 5.25\" floppy";
+        case ADAM_525_SS_DD:
+            return "Coleco Adam 5.25\" single-sided floppy";
+        case ADAM_525_DS_DD:
+            return "Coleco Adam 5.25\" double-sided floppy";
 
         case AtariLynxCard:
             return "Atari Lynx card";

@@ -618,6 +618,8 @@ enum <uint> MediaType
     OSBORNE_525_SS_SD  = 837,
     OSBORNE_525_SS_DD  = 838,
     KAYPRO_525_DS_DD   = 839,
+    ADAM_525_SS_DD     = 840,
+    ADAM_525_DS_DD     = 841,
 
     AtariLynxCard        = 821,
     AtariJaguarCartridge = 822

@@ -848,6 +848,8 @@ typedef enum
     OSBORNE_525_SS_SD  = 837,  ///< Osborne 1 5.25", SS, SD, 40 tracks, 10 spt, 256 bytes/sector, FM, sectors from 1
     OSBORNE_525_SS_DD  = 838,  ///< Osborne 5.25", SS, DD, 40 tracks, 5 spt, 1024 bytes/sector, MFM, sectors from 1
     KAYPRO_525_DS_DD   = 839,  ///< Kaypro 4 5.25", DS, DD, 40 tracks, 10 spt, 512 bytes/sector, MFM, side 1 from 10
+    ADAM_525_SS_DD     = 840,  ///< Coleco Adam 5.25", SS, DD, 40 tracks, 8 spt, 512 bytes/sector, MFM, sectors from 1
+    ADAM_525_DS_DD     = 841,  ///< Coleco Adam 5.25", DS, DD, 40 tracks, 8 spt, 512 bytes/sector, MFM, sectors from 1
     // More floppy formats, types 820 to deprecated
 
     AtariLynxCard        = 821,  ///< Atari Lynx card
