@@ -713,7 +713,11 @@ static bool tl_mapping_well_formed(const TrackLayoutMapping *mapping)
 
     if(mapping->flags & ~(kFloppyMappingAnyIdCylinder | kFloppyMappingAnyIdHead | kFloppyMappingDoubleStep |
                           kFloppyMappingPieces | kFloppyMappingStream | kFloppyMappingIdCylinderFromOne |
-                          kFloppyMappingIdCylinderIsTrack))
+                          kFloppyMappingIdCylinderIsTrack | kFloppyMappingNoIdFields))
+        return false;
+
+    // The sectors of a NoIdFields mapping have no ID to check, nor pieces or a stream: it can only be double stepped
+    if(mapping->flags & kFloppyMappingNoIdFields && mapping->flags & ~(kFloppyMappingNoIdFields | kFloppyMappingDoubleStep))
         return false;
 
     // A Stream mapping takes from each track's stream sector, one sector ID, at least a byte and at most all of it,
@@ -1664,20 +1668,39 @@ static bool tl_record_span(const aaruformat_context *ctx, const uint32_t head, c
 
 /**
  * Canonical address a mapping gives a sector (rule 3 of the address assignment), in the ordinary API's terms.
- * False if no mapping covers it.
+ * A sector with no ID field is covered only by a NoIdFields mapping, as the sector numbered firstSectorId plus its
+ * position among the sectors with no ID field of its track (no_id_position). False if no mapping covers it.
  */
 static bool tl_canonical_address(const aaruformat_context *ctx, const uint32_t head, const uint16_t track,
-                                 const uint8_t subtrack, const FloppySectorInfo *sector, const bool any_size,
-                                 uint64_t *address, TlPieceSpan *span)
+                                 const uint8_t subtrack, const FloppySectorInfo *sector, const uint32_t no_id_position,
+                                 const bool any_size, uint64_t *address, TlPieceSpan *span)
 {
     memset(span, 0, sizeof(TlPieceSpan));
 
-    if(subtrack != 0 || sector->flags & kFloppySectorNoIdField) return false;
+    if(subtrack != 0) return false;
+
+    const bool no_id = (sector->flags & kFloppySectorNoIdField) != 0;
 
     for(uint8_t i = 0; i < ctx->floppy_mapping_count; i++)
     {
         const TrackLayoutMapping *mapping = &ctx->floppy_mappings[i];
         uint64_t                  relative;
+
+        if(no_id != ((mapping->flags & kFloppyMappingNoIdFields) != 0)) continue;
+
+        if(no_id)
+        {
+            uint16_t        entries;
+            const uint16_t *skew = track_layout_mapping_skew(ctx, mapping, &entries);
+
+            if(no_id_position > UINT16_MAX - mapping->firstSectorId ||
+               !track_layout_mapping_address(mapping, skew, entries, head, track,
+                                             (uint16_t)(mapping->firstSectorId + no_id_position), &relative))
+                continue;
+
+            *address = mapping->region == kFloppyMappingRegionOverflow ? ctx->image_info.Sectors + relative : relative;
+            return true;
+        }
 
         // The ID's cylinder and head must be the physical ones, unless the mapping does not check them
         if(!(mapping->flags & kFloppyMappingAnyIdCylinder) &&
@@ -1929,8 +1952,9 @@ static bool tl_valid_sectors(const FloppySectorInfo *sectors, const size_t count
 /**
  * Replaces a whole track: assigns every sector its address, writes their data and keeps the records.
  *
- * Addresses, in physical order: a sector with no data field gets none; one with no ID field gets the next loose
- * overflow address; one a mapping covers gets the mapping's address, or the next twin of it when an earlier sector
+ * Addresses, in physical order: a sector with no data field gets none; one with no ID field gets the address a
+ * NoIdFields mapping gives it by its order among the track's sectors with no ID field, else the next loose overflow
+ * address; one a mapping covers gets the mapping's address, or the next twin of it when an earlier sector
  * of the track already has it; any other gets the next loose overflow address. Loose addresses the track owned are
  * reused before new ones are taken, and the overflow area grows to hold them.
  */
@@ -1976,6 +2000,7 @@ static int32_t tl_write_track(aaruformat_context *ctx, const FloppyTrackInfo *in
 
     uint32_t loose_needed = 0;
     bool     mapped       = true;
+    uint32_t no_ids       = 0;
 
     for(size_t i = 0; i < count && res == AARUF_STATUS_OK; i++)
     {
@@ -1985,9 +2010,11 @@ static int32_t tl_write_track(aaruformat_context *ctx, const FloppyTrackInfo *in
             continue;
         }
 
-        bool canonical =
-            tl_canonical_address(ctx, info->head, info->track, info->subtrack, &sectors[i], false, &addresses[i],
-                                 &spans[i]);
+        // Sectors with no ID field are numbered by their order among the track's others with none
+        const uint32_t no_id_position = sectors[i].flags & kFloppySectorNoIdField ? no_ids++ : 0;
+
+        bool canonical = tl_canonical_address(ctx, info->head, info->track, info->subtrack, &sectors[i],
+                                              no_id_position, false, &addresses[i], &spans[i]);
 
         // A repeated ID is the next twin of the first sector with that address; but a sector a piece table places
         // has no twins, its repeats are loose
@@ -2308,7 +2335,16 @@ static int32_t tl_write_sector(aaruformat_context *ctx, const uint32_t head, con
 
     if(!(sector.flags & kFloppySectorNoDataField))
     {
-        bool canonical = tl_canonical_address(ctx, head, track, subtrack, &sector, false, &address, &span);
+        // A sector with no ID field is numbered by its order among the track's others with none
+        uint32_t no_id_position = 0;
+
+        for(uint32_t i = 0; sector.flags & kFloppySectorNoIdField && i < count; i++)
+            if((entry->sectors[i].flags & (kFloppySectorNoIdField | kFloppySectorNoDataField)) ==
+               kFloppySectorNoIdField)
+                no_id_position++;
+
+        bool canonical =
+            tl_canonical_address(ctx, head, track, subtrack, &sector, no_id_position, false, &address, &span);
 
         if(canonical)
         {
@@ -2564,7 +2600,7 @@ AARU_EXPORT int32_t AARU_CALL aaruf_clear_floppy_track(void *context, const uint
  */
 static void tl_add_generated_record(aaruformat_context *ctx, const uint32_t head, const uint16_t track,
                                     const uint64_t index, const uint16_t id_cylinder, const uint16_t id_sector,
-                                    const uint8_t size_code)
+                                    const uint8_t size_code, const uint16_t flags)
 {
     TrackLayoutTrackEntry *entry = track_layout_find(ctx, head, track, 0);
 
@@ -2612,6 +2648,7 @@ static void tl_add_generated_record(aaruformat_context *ctx, const uint32_t head
     record->idHead     = (uint8_t)head;
     record->idSector   = id_sector;
     record->idSizeCode = size_code;
+    record->flags      = flags;
 
     entry->info.sectorCount++;
     entry->info.flags &= (uint16_t)~(kFloppyTrackUnformatted | kFloppyTrackMapped);
@@ -2645,7 +2682,7 @@ void track_layout_note_lba_write(aaruformat_context *ctx, const uint64_t sector_
         tl_add_generated_record(ctx, (uint32_t)mapping->firstHead + piece->head, track,
                                 tl_index_of_address(ctx, location.base + piece->firstPosition),
                                 tl_mapping_id_cylinder(mapping, track, (uint32_t)mapping->firstHead + piece->head),
-                                piece->sectorId, piece->sizeCode);
+                                piece->sectorId, piece->sizeCode, 0);
         return;
     }
 
@@ -2667,7 +2704,8 @@ void track_layout_note_lba_write(aaruformat_context *ctx, const uint64_t sector_
             continue;
 
         tl_add_generated_record(ctx, head, track, tl_index_of_address(ctx, sector_address),
-                                tl_mapping_id_cylinder(mapping, track, head), id_sector, mapping->sizeCode);
+                                tl_mapping_id_cylinder(mapping, track, head), id_sector, mapping->sizeCode,
+                                mapping->flags & kFloppyMappingNoIdFields ? kFloppySectorNoIdField : 0);
         return;
     }
 }
@@ -3276,7 +3314,7 @@ AARU_EXPORT int32_t AARU_CALL aaruf_floppy_chs_to_address(const void *context, c
     // Under a Pieces mapping the sector ID names one sector of the head, whatever its size
     TlPieceSpan span;
 
-    if(head > UINT8_MAX || !tl_canonical_address(ctx, head, track, 0, &sector, true, address, &span))
+    if(head > UINT8_MAX || !tl_canonical_address(ctx, head, track, 0, &sector, 0, true, address, &span))
         return AARUF_ERROR_SECTOR_NOT_FOUND;
 
     if(address_kind != NULL)

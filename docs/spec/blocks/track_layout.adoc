@@ -19,7 +19,7 @@ NOTE: This block is not used for optical media.
 Every physical sector with a data field has an address in the user data deduplication table:
 
 . A sector with no data field (`NoDataField`) has no address.
-. A sector with no ID field (`NoIdField`) has the next loose overflow address (rule 5).
+. A sector with no ID field (`NoIdField`) of subtrack 0 has the address a `NoIdFields` mapping gives it, as the sector numbered `firstSectorId` plus its position among the sectors with no ID field and a data field of its track, in physical order (the first is position 0); its cylinder and head are the physical track and head. Any other sector with no ID field has the next loose overflow address (rule 5). A `NoIdFields` mapping covers no sector with an ID field.
 . A sector of subtrack 0 whose ID sector number a mapping covers for that track and head, and whose ID cylinder and head are the physical track and head, has the address the mapping gives it.
 The mapping's flags can say that the ID cylinder or the ID head is not checked, or that the disk was double stepped, its ID cylinder then being half the physical track.
 . A sector whose address by rule 3 already belongs to an earlier sector of the same track is a twin of it: the next instance of that address in the twin sector table, in physical order.
@@ -60,6 +60,7 @@ A mapping's flags say which ID fields it does not check:
 | `0x10` | `Stream` | The mapping cuts logical sectors from a byte stream made of the start of one sector of each track; `skewTable` is the stream's number (see <<Byte streams>>).
 | `0x20` | `IdCylinderFromOne` | The ID cylinder of the sectors counts from 1: it is the physical track plus one, or half the physical track plus one when double stepped (Commodore drives number their tracks from 1).
 | `0x40` | `IdCylinderIsTrack` | The ID cylinder of the sectors is the logical track number, `2 × cylinder + head`, where the cylinder is the physical track, or half of it when double stepped, and the head the physical one; with `IdCylinderFromOne` it is one more (E-mu Emulator II and SP-1200 disks number their tracks so).
+| `0x80` | `NoIdFields` | The mapping covers the sectors with no ID field of its tracks, and only them, numbered in physical order (see <<Addresses>>), as the one block a track of an Arburg disk, which has no ID field. It may be combined only with `DoubleStep`. For the rule that no sector ID is spanned by two mappings, its numbers count as sector IDs.
 |===
 In the `User` region the address is the sector address.
 In the `Overflow` region it is relative to the overflow area: the sector address is the number of user sectors plus the address.
@@ -69,7 +70,7 @@ Several mappings describe zoned formats (Apple 400K and 800K, Commodore 1541), d
 A set of mappings is valid only if:
 
 * it has at most 255 mappings;
-* every mapping is well formed: `firstCylinder` ≤ `lastCylinder`, `lastCylinder - firstCylinder` even if double stepped, `firstHead` ≤ `lastHead`, `sectorsPerTrack` and `sectorSize` not 0, `firstSectorId + sectorsPerTrack - 1` ≤ 65535, a known region and order, `sizeCode` ≤ 7 (8 for a `Stream` mapping), known flags, `streamBytes` 0 unless `Stream`, reserved bytes 0, and addresses that fit in 64 bits;
+* every mapping is well formed: `firstCylinder` ≤ `lastCylinder`, `lastCylinder - firstCylinder` even if double stepped, `firstHead` ≤ `lastHead`, `sectorsPerTrack` and `sectorSize` not 0, `firstSectorId + sectorsPerTrack - 1` ≤ 65535, a known region and order, `sizeCode` ≤ 7 (8 for a `Stream` mapping), known flags, `NoIdFields` with no other flag than `DoubleStep`, `streamBytes` 0 unless `Stream`, reserved bytes 0, and addresses that fit in 64 bits;
 * no track, head and sector ID is spanned by two mappings, whatever their regions: a mapping with a skew table spans the IDs of all its entries, a `Pieces` mapping every sector ID of its tracks and heads, and a double stepped one only every other track;
 * within each region, the addresses form one run from 0, without gaps or overlaps, a byte stream counting once, as its first zone;
 * a mapping that names a skew table names one that exists, with as many positions as the mapping has sectors per track, and the ID of its last entry is at most 65535;

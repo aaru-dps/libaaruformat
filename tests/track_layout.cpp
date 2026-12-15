@@ -1443,6 +1443,68 @@ TEST_F(TrackLayoutFixture, IdCylinderIsTrackMapping)
     remove(kFilename);
 }
 
+/// Arburg disks have one block a track with no ID field: a mapping with NoIdFields covers the sectors with no ID field,
+/// numbered by their order on the track, and no sector with an ID field.
+TEST_F(TrackLayoutFixture, NoIdFieldsMapping)
+{
+    const char *kFilename = "test_track_layout_no_id_fields.aif";
+
+    TrackLayoutMapping mapping = Mapping(0, kFloppyMappingRegionUser, 0, 79, 0, 0, 1, 1);
+    mapping.order              = kFloppyTrackOrderSidesSequential;
+    mapping.flags              = kFloppyMappingNoIdFields;
+
+    void *ctx = Create(kFilename, DOS_35_DS_DD_9, 80, 80);
+    ASSERT_NE(ctx, nullptr);
+
+    // Its sectors have no ID to check
+    TrackLayoutMapping checked = mapping;
+    checked.flags |= kFloppyMappingAnyIdHead;
+    EXPECT_NE(aaruf_set_floppy_mappings(ctx, &checked, 1), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_set_floppy_mappings(ctx, &mapping, 1), AARUF_STATUS_OK);
+
+    // Track 9 holds a sector with an ID field, then two with none: the first of these is the mapping's
+    std::vector<FloppySectorInfo> sectors;
+    std::vector<uint8_t>          data;
+    const uint16_t                flags[] = {0, kFloppySectorNoIdField, kFloppySectorNoIdField};
+    for(uint8_t i = 0; i < 3; i++)
+    {
+        const auto bytes = Pattern(512, static_cast<uint8_t>(0x10 + i));
+        sectors.push_back(Sector(9, 0, 1, 2, flags[i], SectorStatusDumped, static_cast<uint32_t>(data.size()), 512));
+        data.insert(data.end(), bytes.begin(), bytes.end());
+    }
+    const FloppyTrackInfo info = Track(0, 9);
+    ASSERT_EQ(aaruf_write_floppy_track(ctx, &info, sectors.data(), sectors.size(), data.data(), data.size()),
+              AARUF_STATUS_OK);
+
+    // Written by address, track 7 gets a sector with no ID field
+    const auto by_address = Pattern(512, 0x77);
+    ASSERT_EQ(aaruf_write_sector(ctx, 7, false, by_address.data(), SectorStatusDumped, 512), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+    EXPECT_EQ(aaruf_verify_image(ctx), AARUF_STATUS_OK);
+
+    auto layout = Layout(ctx, 0, 9, nullptr);
+    ASSERT_EQ(layout.size(), 3u);
+    EXPECT_EQ(layout[0].addressKind, kFloppyAddressOverflow);
+    EXPECT_EQ(layout[1].addressKind, kFloppyAddressUser);
+    EXPECT_EQ(layout[1].sectorAddress, 9u);
+    EXPECT_EQ(layout[2].addressKind, kFloppyAddressOverflow);
+
+    uint8_t status = 0;
+    int32_t res    = 0;
+    EXPECT_EQ(ReadSector(ctx, 9, &status, &res), Pattern(512, 0x11));
+
+    layout = Layout(ctx, 0, 7, nullptr);
+    ASSERT_EQ(layout.size(), 1u);
+    EXPECT_EQ(layout[0].flags & kFloppySectorNoIdField, kFloppySectorNoIdField);
+    EXPECT_EQ(layout[0].sectorAddress, 7u);
+
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}
+
 /// A 40-track disk read in an 80-track drive: a double stepped mapping covers every other physical track, whose IDs
 /// give half of it as their cylinder, and leaves the tracks in between to other mappings.
 TEST_F(TrackLayoutFixture, DoubleStepMapping)
