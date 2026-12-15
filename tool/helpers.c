@@ -1603,6 +1603,10 @@ const char *media_type_to_string(MediaType type)
             return "E-mu Emulator II 5.25\" floppy";
         case EMU_35_DS_SD:
             return "E-mu SP-1200 3.5\" floppy";
+        case ARBURG_DATA:
+            return "Arburg data floppy";
+        case ARBURG_SYSTEM:
+            return "Arburg system floppy";
 
         case AtariLynxCard:
             return "Atari Lynx card";

@@ -652,6 +652,8 @@ enum MediaType : u32
     EMU_525_SS_SD      = 842,
     EMU_525_DS_SD      = 843,
     EMU_35_DS_SD       = 844,
+    ARBURG_DATA        = 845,
+    ARBURG_SYSTEM      = 846,
 
     AtariLynxCard        = 821,
     AtariJaguarCartridge = 822
