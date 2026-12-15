@@ -48,7 +48,7 @@ where `step` is 2 for a double stepped mapping and 1 for any other, `cylinders` 
 A mapping covers the sector IDs `firstSectorId` to `firstSectorId + sectorsPerTrack - 1`, or, with a skew table, the IDs of the table's entries that are not holes.
 
 Some systems record the same head in the IDs of both sides, or swap them.
-A mapping's flags say which ID fields it does not check:
+A mapping's flags, a 16-bit little-endian field, say which ID fields it does not check, and how it covers its sectors:
 
 [cols="1,2,5",options="header"]
 |===
@@ -61,6 +61,7 @@ A mapping's flags say which ID fields it does not check:
 | `0x20` | `IdCylinderFromOne` | The ID cylinder of the sectors counts from 1: it is the physical track plus one, or half the physical track plus one when double stepped (Commodore drives number their tracks from 1).
 | `0x40` | `IdCylinderIsTrack` | The ID cylinder of the sectors is the logical track number, `2 × cylinder + head`, where the cylinder is the physical track, or half of it when double stepped, and the head the physical one; with `IdCylinderFromOne` it is one more (E-mu Emulator II and SP-1200 disks number their tracks so).
 | `0x80` | `NoIdFields` | The mapping covers the sectors with no ID field of its tracks, and only them, numbered in physical order (see <<Addresses>>), as the one block a track of an Arburg disk, which has no ID field. It may be combined only with `DoubleStep`. For the rule that no sector ID is spanned by two mappings, its numbers count as sector IDs.
+| `0x0100`–`0x8000` | | Not defined; a mapping with any of them set is not valid.
 |===
 In the `User` region the address is the sector address.
 In the `Overflow` region it is relative to the overflow area: the sector address is the number of user sectors plus the address.
@@ -70,7 +71,7 @@ Several mappings describe zoned formats (Apple 400K and 800K, Commodore 1541), d
 A set of mappings is valid only if:
 
 * it has at most 255 mappings;
-* every mapping is well formed: `firstCylinder` ≤ `lastCylinder`, `lastCylinder - firstCylinder` even if double stepped, `firstHead` ≤ `lastHead`, `sectorsPerTrack` and `sectorSize` not 0, `firstSectorId + sectorsPerTrack - 1` ≤ 65535, a known region and order, `sizeCode` ≤ 7 (8 for a `Stream` mapping), known flags, `NoIdFields` with no other flag than `DoubleStep`, `streamBytes` 0 unless `Stream`, reserved bytes 0, and addresses that fit in 64 bits;
+* every mapping is well formed: `firstCylinder` ≤ `lastCylinder`, `lastCylinder - firstCylinder` even if double stepped, `firstHead` ≤ `lastHead`, `sectorsPerTrack` and `sectorSize` not 0, `firstSectorId + sectorsPerTrack - 1` ≤ 65535, a known region and order, `sizeCode` ≤ 7 (8 for a `Stream` mapping), known flags, `NoIdFields` with no other flag than `DoubleStep`, `streamBytes` 0 unless `Stream`, `reserved1` 0, and addresses that fit in 64 bits;
 * no track, head and sector ID is spanned by two mappings, whatever their regions: a mapping with a skew table spans the IDs of all its entries, a `Pieces` mapping every sector ID of its tracks and heads, and a double stepped one only every other track;
 * within each region, the addresses form one run from 0, without gaps or overlaps, a byte stream counting once, as its first zone;
 * a mapping that names a skew table names one that exists, with as many positions as the mapping has sectors per track, and the ID of its last entry is at most 65535;
@@ -133,11 +134,12 @@ typedef struct TrackLayoutMapping
     uint8_t  order;            ///< 0 = Interleaved, 1 = SidesSequential, 2 = SidesSerpentine.
     uint8_t  sizeCode;         ///< Expected size code (N) of the sectors.
     uint8_t  skewTable;        ///< Skew table, from 1, 0 for none; piece table if Pieces; stream number if Stream.
-    uint8_t  flags;            ///< Mapping flags (see above).
-    uint8_t  reserved0;        ///< Reserved, must be 0.
+    uint16_t flags;            ///< Mapping flags (see above).
     uint16_t streamBytes;      ///< Stream: bytes of each track's stream sector in the stream. Else 0.
     uint16_t reserved1;        ///< Reserved, must be 0.
 } TrackLayoutMapping;          // 32 bytes
+
+`flags` was an 8-bit field followed by a reserved byte that had to be 0; it was widened to 16 bits in place, so mappings written before read the same.
 
 ===== Sector skew tables
 

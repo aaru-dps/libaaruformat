@@ -743,7 +743,7 @@ static bool tl_mapping_well_formed(const TrackLayoutMapping *mapping)
     if(mapping->flags & kFloppyMappingDoubleStep && (mapping->lastCylinder - mapping->firstCylinder) % 2 != 0)
         return false;
 
-    if(mapping->reserved0 != 0 || mapping->reserved1 != 0) return false;
+    if(mapping->reserved1 != 0) return false;
 
     // The last address must not overflow 64 bits (a stream has fewer addresses than bytes)
     if(mapping->firstLba >

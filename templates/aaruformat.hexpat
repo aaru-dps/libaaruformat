@@ -1360,6 +1360,7 @@ bitfield FloppyMappingFlags
     idCylinderFromOne : 1;
     idCylinderIsTrack : 1;
     noIdFields        : 1;
+    reserved          : 8;
 };
 
 enum FloppyPieceKind : u8
@@ -1408,7 +1409,6 @@ struct TrackLayoutMapping
     u8                  sizeCode;
     u8                  skewTable;
     FloppyMappingFlags  flags;
-    u8                  reserved0;
     u16                 streamBytes;
     u16                 reserved1;
 };

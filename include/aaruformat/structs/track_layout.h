@@ -123,8 +123,7 @@ typedef struct TrackLayoutMapping
     uint8_t  skewTable;        ///< Sector skew table (1-based), 0 for none: see TrackLayoutSkewTable. Piece table
                                ///< (1-based, not 0) when flags has kFloppyMappingPieces: see TrackLayoutPiece.
                                ///< Stream number (1-based, not 0) when flags has kFloppyMappingStream.
-    uint8_t  flags;            ///< FloppyMappingFlags.
-    uint8_t  reserved0;        ///< Must be 0.
+    uint16_t flags;            ///< FloppyMappingFlags.
     uint16_t streamBytes;      ///< Stream mapping: bytes of each track's stream sector in the stream; else 0.
     uint16_t reserved1;        ///< Must be 0.
 } TrackLayoutMapping;

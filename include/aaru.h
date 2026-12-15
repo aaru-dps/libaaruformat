@@ -1207,7 +1207,7 @@ typedef enum
 } FloppyTrackOrder;
 
 /** \enum FloppyMappingFlags
- *  \brief How a floppy mapping matches the ID fields of the sectors it covers. Stored as uint8_t.
+ *  \brief How a floppy mapping matches the ID fields of the sectors it covers. Stored as uint16_t.
  *
  *  A mapping covers a sector whose ID cylinder and head are its physical track and head, unless a flag says otherwise:
  *  some systems record the same head on both sides, or swap them.

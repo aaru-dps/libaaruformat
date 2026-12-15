@@ -1505,6 +1505,89 @@ TEST_F(TrackLayoutFixture, NoIdFieldsMapping)
     remove(kFilename);
 }
 
+/// The mapping flags are 16 bits, where an 8-bit field and a reserved byte were: images written before, with that byte
+/// 0, read the same, and a mapping with a flag of the high byte, none defined, is refused when set or read.
+TEST_F(TrackLayoutFixture, SixteenBitMappingFlags)
+{
+    const char *kFilename = "test_track_layout_flags16.aif";
+
+    EXPECT_EQ(offsetof(TrackLayoutMapping, flags), 26u);
+    EXPECT_EQ(sizeof(TrackLayoutMapping::flags), 2u);
+    EXPECT_EQ(offsetof(TrackLayoutMapping, streamBytes), 28u);
+
+    void *ctx = Create(kFilename, DOS_525_DS_DD_9, 720);
+    ASSERT_NE(ctx, nullptr);
+
+    TrackLayoutMapping unknown = kDos360[0];
+    unknown.flags              = 0x0100;
+    EXPECT_EQ(aaruf_set_floppy_mappings(ctx, &unknown, 1), AARUF_ERROR_INVALID_FLOPPY_MAPPING);
+
+    TrackLayoutMapping mappings[2] = {kDos360[0], kDos360[1]};
+    mappings[0].flags              = kFloppyMappingAnyIdHead;
+    ASSERT_EQ(aaruf_set_floppy_mappings(ctx, mappings, 2), AARUF_STATUS_OK);
+    WriteProtectedTrack(ctx);
+    ASSERT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    // As written, the old reserved byte is 0 and the mappings read back
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+    TrackLayoutMapping stored[2];
+    size_t             count = 2;
+    ASSERT_EQ(aaruf_get_floppy_mappings(ctx, stored, &count), AARUF_STATUS_OK);
+    EXPECT_EQ(count, 2u);
+    EXPECT_EQ(stored[0].flags, kFloppyMappingAnyIdHead);
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+
+    // Set a flag of the high byte in the stored, uncompressed block, keeping its checksums right
+    FILE *file = fopen(kFilename, "r+b");
+    ASSERT_NE(file, nullptr);
+    std::vector<uint8_t> bytes;
+    fseek(file, 0, SEEK_END);
+    bytes.resize(static_cast<size_t>(ftell(file)));
+    fseek(file, 0, SEEK_SET);
+    ASSERT_EQ(fread(bytes.data(), 1, bytes.size(), file), bytes.size());
+    size_t position = 0;
+    for(size_t i = 0; i + 4 <= bytes.size() && position == 0; i++)
+        if(memcmp(bytes.data() + i, "TKLY", 4) == 0) position = i;
+    ASSERT_NE(position, 0u);
+
+    TrackLayoutHeader header;
+    memcpy(&header, bytes.data() + position, sizeof(header));
+    ASSERT_EQ(header.compression, 0);
+    uint8_t *payload = bytes.data() + position + sizeof(header);
+    EXPECT_EQ(payload[offsetof(TrackLayoutMapping, flags) + 1], 0);
+
+    // The checksum is recomputed as the library computes it
+    uint64_t   original = 0;
+    crc64_ctx *crc      = aaruf_crc64_init();
+    aaruf_crc64_update(crc, payload, static_cast<uint32_t>(header.length));
+    aaruf_crc64_final(crc, &original);
+    aaruf_crc64_free(crc);
+    EXPECT_EQ(original, header.crc64);
+
+    payload[offsetof(TrackLayoutMapping, flags) + 1] = 0x01;
+
+    crc = aaruf_crc64_init();
+    aaruf_crc64_update(crc, payload, static_cast<uint32_t>(header.length));
+    aaruf_crc64_final(crc, &header.crc64);
+    aaruf_crc64_free(crc);
+    header.cmpCrc64 = header.crc64;
+    memcpy(bytes.data() + position, &header, sizeof(header));
+    fseek(file, 0, SEEK_SET);
+    ASSERT_EQ(fwrite(bytes.data(), 1, bytes.size(), file), bytes.size());
+    fclose(file);
+
+    // The block is refused: the image opens without its layout
+    ctx = aaruf_open(kFilename, false, nullptr);
+    ASSERT_NE(ctx, nullptr);
+    count = 2;
+    const int32_t res = aaruf_get_floppy_mappings(ctx, stored, &count);
+    EXPECT_TRUE(res != AARUF_STATUS_OK || count == 0) << res;
+    EXPECT_TRUE(Layout(ctx, 0, 5, nullptr).empty());
+    EXPECT_EQ(aaruf_close(ctx), AARUF_STATUS_OK);
+    remove(kFilename);
+}
+
 /// A 40-track disk read in an 80-track drive: a double stepped mapping covers every other physical track, whose IDs
 /// give half of it as their cylinder, and leaves the tracks in between to other mappings.
 TEST_F(TrackLayoutFixture, DoubleStepMapping)
