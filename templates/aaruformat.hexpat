@@ -1347,12 +1347,14 @@ enum FloppyTrackOrder : u8
 // Positions 0xFFFF of a sector skew table are holes: sector IDs the format does not have
 bitfield FloppyMappingFlags
 {
-    anyIdCylinder : 1;
-    anyIdHead     : 1;
-    doubleStep    : 1;
-    pieces        : 1;
-    stream        : 1;
-    reserved      : 3;
+    anyIdCylinder     : 1;
+    anyIdHead         : 1;
+    doubleStep        : 1;
+    pieces            : 1;
+    stream            : 1;
+    idCylinderFromOne : 1;
+    idCylinderIsTrack : 1;
+    noIdFields        : 1;
 };
 
 enum FloppyPieceKind : u8
