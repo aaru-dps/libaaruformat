@@ -408,6 +408,12 @@ else()
   message(STATUS "Debug logging disabled (enable with -DAARU_ENABLE_LOGGING=ON)")
 endif()
 
+# generate_random_bytes() uses CryptoAPI. CMake links advapi32 by default with MSVC-like compilers, except when targeting
+# 32-bit ARM.
+if(WIN32)
+  target_link_libraries(aaruformat advapi32)
+endif()
+
 # Check for math library
 include(CheckLibraryExists)
 
