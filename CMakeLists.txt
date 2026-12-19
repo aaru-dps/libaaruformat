@@ -100,9 +100,10 @@ function(aaru_enable_large_file_support target)
     target_compile_definitions(${target} PRIVATE AARU_USE_WIN32_FILEIO64)
 
     # Some bundled third-party sources use POSIX large-file APIs directly.
-    # On MSVC, remap them to the native 64-bit stdio functions without
-    # modifying the vendored sources.
-    if(MSVC)
+    # With the Microsoft C runtime (MSVC, clang-cl, or clang with its GNU-style
+    # driver, which CMake does not flag as MSVC), remap them to the native 64-bit
+    # stdio functions without modifying the vendored sources.
+    if(MSVC OR "${CMAKE_C_SIMULATE_ID}" STREQUAL "MSVC")
       target_compile_definitions(${target} PRIVATE
                                  fseeko=_fseeki64
                                  ftello=_ftelli64)

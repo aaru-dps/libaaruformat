@@ -28,7 +28,9 @@
 #if defined(__x86_64__) || defined(__amd64) || defined(_M_AMD64) || defined(_M_X64) || defined(__I386__) || \
     defined(__i386__) || defined(__THW_INTEL) || defined(_M_IX86)
 
-#ifdef _MSC_VER
+/* Clang targeting Windows defines _MSC_VER too, but unlike MSVC it only compiles intrinsics in functions built for
+ * their instruction set, so it needs the target attributes. */
+#if defined(_MSC_VER) && !defined(__clang__)
 #define AVX2
 #define SSSE3
 #define CLMUL
@@ -57,13 +59,13 @@
 #define __ARM_FEATURE_CRC32 1
 #endif
 
-#ifdef _MSC_VER
+#if defined(_MSC_VER) && !defined(__clang__)
 
 #define TARGET_ARMV8_WITH_CRC
 #define TARGET_WITH_CRYPTO
 #define TARGET_WITH_SIMD
 
-#else  // _MSC_VER
+#else  // _MSC_VER && !__clang__
 
 #if defined(__aarch64__) || defined(_M_ARM64)
 
@@ -102,7 +104,7 @@
 
 #endif  // __aarch64__ || _M_ARM64
 
-#endif  // _MSC_VER
+#endif  // _MSC_VER && !__clang__
 
 #endif  // __aarch64__ || _M_ARM64 || __arm__ || _M_ARM
 
