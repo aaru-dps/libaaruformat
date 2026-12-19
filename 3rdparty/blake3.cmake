@@ -41,6 +41,17 @@ if(CMAKE_C_COMPILER_ID MATCHES "MSVC")
         # blake3_dispatch.c enables NEON on _M_ARM64, so the NEON implementation must be built
         message(STATUS "BLAKE3: Enabling NEON for MSVC ARM64")
         target_sources(blake3 PRIVATE ${BLAKE3_C_DIRECTORY}/blake3_neon.c)
+    elseif(CMAKE_C_COMPILER_ARCHITECTURE_ID MATCHES "^X86$" OR CMAKE_SYSTEM_PROCESSOR MATCHES "^([Xx]86|i[3-6]86)$")
+        # blake3_dispatch.c enables SSE2, SSE4.1, AVX2 and AVX-512 on _M_IX86, so they must be built. MSVC compiles the
+        # SSE intrinsics without flags; AVX2 and AVX-512 only run on processors that have them.
+        message(STATUS "BLAKE3: Enabling x86 intrinsics for MSVC")
+        target_sources(blake3 PRIVATE
+            ${BLAKE3_C_DIRECTORY}/blake3_sse2.c
+            ${BLAKE3_C_DIRECTORY}/blake3_sse41.c
+            ${BLAKE3_C_DIRECTORY}/blake3_avx2.c
+            ${BLAKE3_C_DIRECTORY}/blake3_avx512.c)
+        set_source_files_properties(${BLAKE3_C_DIRECTORY}/blake3_avx2.c   PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+        set_source_files_properties(${BLAKE3_C_DIRECTORY}/blake3_avx512.c PROPERTIES COMPILE_OPTIONS "/arch:AVX512")
     else()
         message(STATUS "BLAKE3: Using portable-only (MSVC minimal) variant")
     endif()
@@ -67,7 +78,7 @@ else()
         enable_language(ASM)
         target_sources(blake3 PRIVATE ${_BLAKE3_ASM_SOURCES})
         unset(_BLAKE3_ASM_SOURCES)
-    elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64" OR CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64" OR CMAKE_SYSTEM_PROCESSOR MATCHES "i386" OR CMAKE_SYSTEM_PROCESSOR MATCHES "i686")
+    elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64" OR CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64" OR CMAKE_SYSTEM_PROCESSOR MATCHES "i386" OR CMAKE_SYSTEM_PROCESSOR MATCHES "i686" OR CMAKE_SYSTEM_PROCESSOR MATCHES "^[Xx]86$")
         # Fallback to intrinsics C sources (no assembly or disabled)
         message(STATUS "BLAKE3: Enabling x86/x64 intrinsics (SSE2,SSE4.1,AVX2,AVX512*)")
         target_sources(blake3 PRIVATE
