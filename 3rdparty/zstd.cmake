@@ -38,8 +38,9 @@ add_library(zstd_static STATIC
     ${ZSTD_LIB_DIR}/decompress/zstd_decompress_block.c
 )
 
-# x86_64 assembly fast path for Huffman decompression
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+# x86_64 assembly fast path for Huffman decompression. It is GNU assembler that zstd only uses with GCC-compatible
+# compilers; MSVC cannot assemble it (the Visual Studio generator skips it, Ninja fails linking an object never made).
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64" AND NOT CMAKE_C_COMPILER_ID STREQUAL "MSVC")
   enable_language(ASM)
   target_sources(zstd_static PRIVATE ${ZSTD_LIB_DIR}/decompress/huf_decompress_amd64.S)
 endif()
