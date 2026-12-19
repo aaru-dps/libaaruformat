@@ -62,7 +62,9 @@
 #if defined(_MSC_VER) && !defined(__clang__)
 
 #define TARGET_ARMV8_WITH_CRC
-#define TARGET_WITH_CRYPTO
+#if defined(_M_ARM64)
+#define TARGET_WITH_CRYPTO  // MSVC has no vmull_p64 for 32-bit ARM
+#endif
 #define TARGET_WITH_SIMD
 
 #else  // _MSC_VER && !__clang__
