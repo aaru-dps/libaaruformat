@@ -24,8 +24,8 @@ Key design goals of the format include:
 - **Universality**: one format for all media types, eliminating the need for a different format per
   storage technology.
 - **Completeness**: stores not just raw sector data, but also per-sector metadata (subchannel data,
-  error flags, tags), per-media metadata (TOCs, catalog numbers, serial numbers), dump hardware
-  information, and CHS geometry.
+  error flags, tags), per-media metadata (TOCs, catalog numbers, serial numbers), the physical layout
+  of floppy tracks, flux captures and bitstreams, dump hardware information, and CHS geometry.
 - **Compression**: blocks of sectors are compressed individually (LZMA, Zstd, or FLAC for audio),
   allowing random access without decompressing the entire image.
 - **Deduplication**: a Deduplication Table (DDT) maps each sector to a content-addressed block via
@@ -55,6 +55,8 @@ licensed under the LGPL-2.1.
 - AaruFormat V1 images reading (writing will never be implemented)
 - AaruFormat V2 images reading and writing
 - Image identification and verification
+- Resuming of partially written images, with checkpoints (`aaruf_flush()`) that keep the image readable
+  if writing is interrupted
 - LRU block cache for read performance
 - Large file (>2 GiB) I/O support
 - Feature parity with the C# implementation
@@ -82,12 +84,23 @@ licensed under the LGPL-2.1.
 - **Wii U**: Two-tier encryption (disc key + per-title keys), WUD/WUX format support
 - **NGC/Wii**: Wii partition encryption, GameCube/Wii LFG PRNG junk detection and generation
 
+### Floppy Disks
+- Physical track layout: the sectors of each track in physical order, with their ID fields as recorded,
+  including missing, repeated, mixed-size and otherwise non-standard sectors
+- Address mappings, so that standard formats are still read sector by sector, with support for sector
+  skew, double stepping, and logical sectors that do not match the physical ones
+- Sector tags: address and data marks, checksums, Amiga labels, weak data masks, and more
+- Raw flux transition captures (Kryoflux, Pauline, Applesauce)
+- Bitstreams: the decoded cells of each track, with index positions, weak cells, and their provenance
+- Images holding only flux captures or bitstreams, with no sectors
+
 ### Media & Metadata
 - Optical disc tracks
+- Data position measurements of optical discs
+- Twin sectors: several physical sectors sharing the same address, as used by some copy protections
 - Tape files and partitions
-- Raw flux transition captures (Kryoflux, Pauline, Applesauce)
 - Apple Lisa tag handling
-- Dump hardware lists
+- Dump hardware lists, including the physical tracks each device read
 - CHS geometry retrieval and setting
 - XML metadata retrieval (writing will never be implemented)
 - JSON metadata retrieval and writing
@@ -114,17 +127,26 @@ Optional command-line tool built with `-DBUILD_TOOL=ON`. Commands include:
 - `info` — Display detailed image information
 - `read` / `read_long` — Read sectors
 - `verify` / `verify_sectors` — Verify image and sector integrity
-- `compare` — Compare images
+- `compare` / `cli-compare` — Compare images, interactively or with plain text output
 - `convert` — Convert between image formats
 - `convert-ps3` — Convert PS3 disc images
 - `convert-wiiu` — Convert Wii U disc images (WUD/WUX)
 - `convert-ngcw` — Convert GameCube/Wii disc images
 - `inject-media-tag` — Add media tags to images
+- `upgrade-ddt-to-alpha21` / `repair-cd-arena` — Fix images written by older development versions
 
 ### Platform Support
-- macOS (x86_64, arm64)
-- Linux (x86_64, aarch64, armv7, mips, riscv64)
-- Windows (MSVC, MinGW — x86, x64, ARM, ARM64)
+
+| System       | Architectures                    | Built and tested by CI           |
+|--------------|----------------------------------|----------------------------------|
+| Linux        | x64, x86, arm64, armv7, ppc64le  | All                              |
+| Linux (musl) | arm64                            | —                                |
+| macOS        | x64, arm64                       | arm64                            |
+| Windows      | x64, x86, arm64, armv7           | x64, arm64 (both MSVC and MinGW) |
+
+These are the platforms with binaries in the [NuGet package](https://www.nuget.org/packages/libaaruformat).
+Other platforms, such as Linux on riscv64 or mips, have to be built from source and are not regularly
+tested.
 
 ### Developer
 - Unit testing (Google Test)
@@ -134,12 +156,30 @@ Optional command-line tool built with `-DBUILD_TOOL=ON`. Commands include:
 ## Things still to be implemented
 
 - Automatic media type generation from C# enumeration
-- NuGet package for linking with Aaru
 - Snapshots
 - Parent images
-- Data positioning measurements
+
+## Getting the library
+
+Binaries for .NET applications are published as the
+[libaaruformat NuGet package](https://www.nuget.org/packages/libaaruformat), which is also attached to
+the [GitHub releases](https://github.com/aaru-dps/libaaruformat/releases) since 1.0.0. It contains only
+the native library, not .NET bindings. To use the library from C, build and install it from source.
 
 ## Building and Testing
+
+### Requirements
+
+- CMake 3.13 or later, and a C and C++ compiler (C++ is only used by the tests)
+- zlib, used only by the tests, which are part of the default build
+- The third-party dependencies, which are Git submodules:
+
+```bash
+git clone --recurse-submodules https://github.com/aaru-dps/libaaruformat.git
+cd libaaruformat
+```
+
+If you already cloned the repository without them, run `git submodule update --init --recursive`.
 
 ### Standard Build
 
@@ -149,6 +189,17 @@ cd build
 cmake ..
 cmake --build .
 ```
+
+### Installing
+
+From the root of the repository:
+
+```bash
+cmake --install build
+```
+
+This installs the library, its headers and a pkg-config file, so other projects can find it with
+`pkg-config --cflags --libs libaaruformat`. `cmake --install` needs CMake 3.15 or later.
 
 ### Running Tests
 
@@ -184,4 +235,6 @@ see [docs/ASAN_USAGE.md](docs/ASAN_USAGE.md).
   `AARUFORMAT_LOG_FILE=<path>` to append to a file instead, and `AARUFORMAT_LOG_LEVEL=trace|fatal|none`
   to filter it at runtime
 - `-DUSE_ASAN=ON` — Enable Address Sanitizer for memory error detection
+- `-DAARU_SYSTEM_ZSTD=ON` — Link the system libzstd instead of the bundled copy, for programs that
+  already link it
 
