@@ -28,6 +28,8 @@
 #include "simd.h"
 #include "structs/optical.h"
 #include "structs/twin.h"
+#include "structs/track_layout.h"
+#include "structs/bitstream.h"
 
 #ifdef __cplusplus
 #define EXTERNC extern "C"
@@ -113,6 +115,24 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_flux_capture(void *context, uint32_t h
                                                      uint32_t index_length);
 AARU_EXPORT int32_t AARU_CALL aaruf_clear_flux_captures(void *context);
 
+AARU_EXPORT int32_t AARU_CALL aaruf_get_bitstreams(void *context, BitstreamInfo *buffer, size_t *count);
+AARU_EXPORT int32_t AARU_CALL aaruf_read_bitstream(void *context, uint32_t head, uint16_t track, uint8_t subtrack,
+                                                   BitstreamInfo *info, uint8_t *bits, size_t *bits_len,
+                                                   uint32_t *index, size_t *index_count, uint8_t *weak,
+                                                   size_t *weak_len);
+AARU_EXPORT int32_t AARU_CALL aaruf_read_bitstream_cells(void *context, uint32_t head, uint16_t track,
+                                                         uint8_t subtrack, BitstreamCellRun *runs, size_t *count);
+AARU_EXPORT int32_t AARU_CALL aaruf_read_bitstream_sources(void *context, uint32_t head, uint16_t track,
+                                                           uint8_t subtrack, BitstreamSource *sources, size_t *count);
+AARU_EXPORT int32_t AARU_CALL aaruf_read_bitstream_provenance(void *context, uint32_t head, uint16_t track,
+                                                              uint8_t subtrack, char *provenance, size_t *length);
+AARU_EXPORT int32_t AARU_CALL aaruf_write_bitstream(void *context, const BitstreamInfo *info, const uint8_t *bits,
+                                                    const uint32_t *index, size_t index_count, const uint8_t *weak,
+                                                    const BitstreamCellRun *runs, size_t run_count,
+                                                    const BitstreamSource *sources, size_t source_count,
+                                                    const char *provenance_json);
+AARU_EXPORT int32_t AARU_CALL aaruf_clear_bitstreams(void *context);
+
 AARU_EXPORT int32_t AARU_CALL aaruf_read_sector(void *context, uint64_t sector_address, bool negative, uint8_t *data,
                                                 uint32_t *length, uint8_t *sector_status);
 AARU_EXPORT int32_t AARU_CALL aaruf_read_sector_long(void *context, uint64_t sector_address, bool negative,
@@ -148,6 +168,68 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector_twin_tag(void *context, uint64_
                                                           int32_t tag);
 AARU_EXPORT int32_t AARU_CALL aaruf_clear_sector_twins(void *context, uint64_t sector_address, bool negative);
 AARU_EXPORT int32_t AARU_CALL aaruf_get_twin_sectors(const void *context, TwinSectorInfo *buffer, size_t *length);
+
+// Floppy track layout. List lengths (size_t *) count elements, sector buffer lengths (uint32_t *) and track buffer
+// lengths (size_t *) count bytes.
+AARU_EXPORT int32_t AARU_CALL aaruf_set_floppy_mappings(void *context, const TrackLayoutMapping *mappings,
+                                                        size_t count);
+AARU_EXPORT int32_t AARU_CALL aaruf_get_floppy_mappings(const void *context, TrackLayoutMapping *mappings,
+                                                        size_t *count);
+AARU_EXPORT int32_t AARU_CALL aaruf_set_floppy_skew_table(void *context, uint8_t table, const uint16_t *entries,
+                                                          size_t count);
+AARU_EXPORT int32_t AARU_CALL aaruf_get_floppy_skew_table(const void *context, uint8_t table, uint16_t *entries,
+                                                          size_t *count);
+AARU_EXPORT int32_t AARU_CALL aaruf_set_floppy_piece_table(void *context, uint8_t table, const TrackLayoutPiece *pieces,
+                                                           size_t count);
+AARU_EXPORT int32_t AARU_CALL aaruf_get_floppy_piece_table(const void *context, uint8_t table,
+                                                           TrackLayoutPiece *pieces, size_t *count);
+AARU_EXPORT int32_t AARU_CALL aaruf_write_floppy_track(void *context, const FloppyTrackInfo *info,
+                                                       const FloppySectorInfo *sectors, size_t count,
+                                                       const uint8_t *data, size_t length);
+AARU_EXPORT int32_t AARU_CALL aaruf_write_floppy_track_long(void *context, const FloppyTrackInfo *info,
+                                                            const FloppySectorInfo *sectors, size_t count,
+                                                            const uint8_t *data, size_t length);
+AARU_EXPORT int32_t AARU_CALL aaruf_write_floppy_sector(void *context, uint32_t head, uint16_t track,
+                                                        uint8_t subtrack, uint32_t slot, const FloppySectorInfo *info,
+                                                        const uint8_t *data, uint32_t length);
+AARU_EXPORT int32_t AARU_CALL aaruf_write_floppy_sector_long(void *context, uint32_t head, uint16_t track,
+                                                             uint8_t subtrack, uint32_t slot,
+                                                             const FloppySectorInfo *info, const uint8_t *data,
+                                                             uint32_t length);
+AARU_EXPORT int32_t AARU_CALL aaruf_write_floppy_sector_tag(void *context, uint32_t head, uint16_t track,
+                                                            uint8_t subtrack, uint32_t slot, int32_t tag,
+                                                            const uint8_t *data, uint32_t length);
+AARU_EXPORT int32_t AARU_CALL aaruf_get_floppy_tracks(const void *context, FloppyTrackInfo *tracks, size_t *count);
+AARU_EXPORT int32_t AARU_CALL aaruf_get_floppy_track_layout(const void *context, uint32_t head, uint16_t track,
+                                                            uint8_t subtrack, FloppyTrackInfo *info,
+                                                            FloppySectorInfo *sectors, size_t *count);
+AARU_EXPORT int32_t AARU_CALL aaruf_find_floppy_sector(const void *context, uint32_t head, uint16_t track,
+                                                       uint8_t subtrack, uint16_t id_sector, uint32_t occurrence,
+                                                       uint32_t *slot);
+AARU_EXPORT int32_t AARU_CALL aaruf_read_floppy_sector(void *context, uint32_t head, uint16_t track,
+                                                       uint8_t subtrack, uint32_t slot, uint8_t *data,
+                                                       uint32_t *length, FloppySectorInfo *info);
+AARU_EXPORT int32_t AARU_CALL aaruf_read_floppy_sector_long(void *context, uint32_t head, uint16_t track,
+                                                            uint8_t subtrack, uint32_t slot, uint8_t *data,
+                                                            uint32_t *length, FloppySectorInfo *info);
+AARU_EXPORT int32_t AARU_CALL aaruf_read_floppy_sector_tag(void *context, uint32_t head, uint16_t track,
+                                                           uint8_t subtrack, uint32_t slot, int32_t tag,
+                                                           uint8_t *data, uint32_t *length);
+AARU_EXPORT int32_t AARU_CALL aaruf_read_floppy_track(void *context, uint32_t head, uint16_t track, uint8_t subtrack,
+                                                      uint8_t *data, size_t *length, FloppySectorInfo *sectors,
+                                                      size_t *count);
+AARU_EXPORT int32_t AARU_CALL aaruf_read_floppy_track_long(void *context, uint32_t head, uint16_t track,
+                                                           uint8_t subtrack, uint8_t *data, size_t *length,
+                                                           FloppySectorInfo *sectors, size_t *count);
+AARU_EXPORT int32_t AARU_CALL aaruf_floppy_chs_to_address(const void *context, uint32_t head, uint16_t track,
+                                                          uint16_t id_sector, uint64_t *address,
+                                                          uint8_t *address_kind);
+AARU_EXPORT int32_t AARU_CALL aaruf_floppy_address_to_slot(const void *context, uint64_t address, uint8_t negative,
+                                                           uint32_t twin_index, uint32_t *head, uint16_t *track,
+                                                           uint8_t *subtrack, uint32_t *slot);
+AARU_EXPORT int32_t AARU_CALL aaruf_set_floppy_track_info(void *context, const FloppyTrackInfo *info);
+AARU_EXPORT int32_t AARU_CALL aaruf_clear_floppy_track(void *context, uint32_t head, uint16_t track,
+                                                       uint8_t subtrack);
 
 AARU_EXPORT int32_t AARU_CALL aaruf_verify_image(void *context);
 
@@ -199,6 +281,7 @@ AARU_EXPORT int32_t AARU_CALL aaruf_get_geometry(const void *context, uint32_t *
 AARU_EXPORT int32_t AARU_CALL aaruf_set_geometry(void *context, uint32_t cylinders, uint32_t heads,
                                                  uint32_t sectors_per_track);
 AARU_EXPORT int32_t AARU_CALL aaruf_set_media_sequence(void *context, int32_t sequence, int32_t last_sequence);
+AARU_EXPORT int32_t AARU_CALL aaruf_set_media_type(void *context, uint32_t media_type);
 AARU_EXPORT int32_t AARU_CALL aaruf_set_creator(void *context, const uint8_t *data, int32_t length);
 AARU_EXPORT int32_t AARU_CALL aaruf_set_comments(void *context, const uint8_t *data, int32_t length);
 AARU_EXPORT int32_t AARU_CALL aaruf_set_media_title(void *context, const uint8_t *data, int32_t length);
@@ -230,6 +313,9 @@ AARU_EXPORT int32_t AARU_CALL aaruf_set_aaru_json_metadata(void *context, uint8_
 AARU_EXPORT int32_t AARU_CALL aaruf_get_user_sectors(const void *context, uint64_t *sectors);
 AARU_EXPORT int32_t AARU_CALL aaruf_get_negative_sectors(const void *context, uint32_t *sectors);
 AARU_EXPORT int32_t AARU_CALL aaruf_get_overflow_sectors(const void *context, uint32_t *sectors);
+AARU_EXPORT int32_t AARU_CALL aaruf_set_user_sectors(void *context, uint64_t sectors);
+AARU_EXPORT int32_t AARU_CALL aaruf_set_overflow_sectors(void *context, uint32_t sectors);
+AARU_EXPORT int32_t AARU_CALL aaruf_set_sector_size(void *context, uint32_t sector_size);
 AARU_EXPORT int32_t AARU_CALL aaruf_get_image_info(const void *context, ImageInfo *image_info);
 AARU_EXPORT int32_t AARU_CALL aaruf_clear_media_sequence(void *context);
 AARU_EXPORT int32_t AARU_CALL aaruf_clear_creator(void *context);
@@ -260,6 +346,9 @@ AARU_EXPORT int32_t AARU_CALL aaruf_get_all_tape_partitions(const void *context,
 
 AARU_EXPORT int32_t AARU_CALL aaruf_get_dumphw(void *context, uint8_t *buffer, size_t *length);
 AARU_EXPORT int32_t AARU_CALL aaruf_set_dumphw(void *context, uint8_t *data, size_t length);
+AARU_EXPORT int32_t AARU_CALL aaruf_get_dumphw_tracks(void *context, uint8_t *buffer, size_t *length);
+AARU_EXPORT int32_t AARU_CALL aaruf_set_dumphw_tracks(void *context, uint8_t *data, size_t length);
+AARU_EXPORT int32_t AARU_CALL aaruf_clear_dumphw_tracks(void *context);
 
 AARU_EXPORT int32_t AARU_CALL aaruf_get_dpm(const void *context, uint8_t *buffer, size_t *length);
 AARU_EXPORT int32_t AARU_CALL aaruf_set_dpm(void *context, const uint8_t *data, size_t length);

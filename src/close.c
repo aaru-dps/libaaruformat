@@ -187,6 +187,9 @@ AARU_EXPORT int AARU_CALL aaruf_close(void *context)
     free(ctx->dpm_block);
     ctx->dpm_block        = NULL;
     ctx->dpm_block_length = 0;
+    free(ctx->dumphw_tracks_block);
+    ctx->dumphw_tracks_block        = NULL;
+    ctx->dumphw_tracks_block_length = 0;
 
     if(ctx->dump_hardware_entries_with_data != NULL)
     {
@@ -340,8 +343,14 @@ AARU_EXPORT int AARU_CALL aaruf_close(void *context)
     // Free twin sector groups
     free_twin_sectors(ctx);
 
+    // Free the floppy track layout
+    free_track_layout(ctx);
+
     // Free flux entries, lookup map and pending captures
     aaruf_clear_flux_captures(ctx);
+
+    // Free bitstreams, read and written
+    free_bitstreams(ctx);
 
     // Free erasure coding state
     ec_free(ctx);

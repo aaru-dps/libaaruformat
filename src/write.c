@@ -274,6 +274,16 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector(void *context, uint64_t sector_
         return AARUF_ERROR_SECTOR_OUT_OF_BOUNDS;
     }
 
+    // An alias of a floppy piece table, or a logical sector of a floppy byte stream, has no physical sector of its
+    // own: the physical sectors are written instead
+    if(!negative && track_layout_unwritable(ctx, sector_address))
+    {
+        FATAL("Sector %" PRIu64 " has no physical sector of its own in the floppy mappings", sector_address);
+
+        TRACE("Exiting aaruf_write_sector() = AARUF_ERROR_INVALID_FLOPPY_MAPPING");
+        return AARUF_ERROR_INVALID_FLOPPY_MAPPING;
+    }
+
     if(length > AARUF_MAX_SECTOR_SIZE)
     {
         FATAL("Sector length too large");
@@ -281,6 +291,9 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector(void *context, uint64_t sector_
         TRACE("Exiting aaruf_write_sector() = AARUF_ERROR_INVALID_SECTOR_LENGTH");
         return AARUF_ERROR_INVALID_SECTOR_LENGTH;
     }
+
+    // A sector written by address that a floppy mapping covers gets its record in the track layout
+    if(!negative) track_layout_note_lba_write(ctx, sector_address);
 
     if(length > header_biggest_sector_size(&ctx->header)) set_header_biggest_sector_size(&ctx->header, length);
 
@@ -952,6 +965,16 @@ static int32_t write_sector_long(void *context, uint64_t sector_address, bool ne
 
         TRACE("Exiting aaruf_write_sector() = AARUF_ERROR_SECTOR_OUT_OF_BOUNDS");
         return AARUF_ERROR_SECTOR_OUT_OF_BOUNDS;
+    }
+
+    // An alias of a floppy piece table, or a logical sector of a floppy byte stream, has no physical sector of its
+    // own: the physical sectors are written instead
+    if(!negative && track_layout_unwritable(ctx, sector_address))
+    {
+        FATAL("Sector %" PRIu64 " has no physical sector of its own in the floppy mappings", sector_address);
+
+        TRACE("Exiting aaruf_write_sector_long() = AARUF_ERROR_INVALID_FLOPPY_MAPPING");
+        return AARUF_ERROR_INVALID_FLOPPY_MAPPING;
     }
 
     switch(ctx->image_info.MetadataMediaType)
@@ -2571,11 +2594,24 @@ AARU_EXPORT int32_t AARU_CALL aaruf_write_sector_tag(void *context, const uint64
         return AARUF_ERROR_SECTOR_OUT_OF_BOUNDS;
     }
 
+    // An alias of a floppy piece table, or a logical sector of a floppy byte stream, has no physical sector of its
+    // own: the physical sectors are written instead
+    if(!negative && track_layout_unwritable(ctx, sector_address))
+    {
+        FATAL("Sector %" PRIu64 " has no physical sector of its own in the floppy mappings", sector_address);
+
+        TRACE("Exiting aaruf_write_sector_tag() = AARUF_ERROR_INVALID_FLOPPY_MAPPING");
+        return AARUF_ERROR_INVALID_FLOPPY_MAPPING;
+    }
+
     if(data == NULL || length == 0)
     {
         FATAL("Invalid data or length");
         return AARUF_ERROR_INCORRECT_DATA_SIZE;
     }
+
+    // A tag written by address that a floppy mapping covers gives its sector a record in the track layout
+    if(!negative && ctx->image_info.MetadataMediaType == BlockMedia) track_layout_note_lba_write(ctx, sector_address);
 
     uint64_t corrected_sector_address = sector_address;
 

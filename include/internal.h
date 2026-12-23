@@ -78,6 +78,9 @@ bool      find_cd_track_for_sector(const TrackEntry *tracks, int count, int64_t 
 void      process_cicm_block(aaruformat_context *ctx, const IndexEntry *entry);
 void      process_aaru_metadata_json_block(aaruformat_context *ctx, const IndexEntry *entry);
 void      process_dumphw_block(aaruformat_context *ctx, const IndexEntry *entry);
+void      process_dumphw_tracks_block(aaruformat_context *ctx, const IndexEntry *entry);
+int32_t   validate_dumphw_tracks_block(const uint8_t *data, size_t length);
+uint16_t  dumphw_entry_count(const aaruformat_context *ctx);
 void      process_dpm_block(aaruformat_context *ctx, const IndexEntry *entry);
 int32_t   validate_dpm_block(const uint8_t *data, size_t length);
 int32_t   recover_dpm_block(aaruformat_context *ctx);
@@ -89,6 +92,10 @@ void      process_flux_data_block(aaruformat_context *ctx, const IndexEntry *ent
 int32_t   flux_map_rebuild_from_entries(aaruformat_context *ctx);
 int32_t   flux_ensure_entries_loaded(aaruformat_context *ctx);
 bool      flux_block_is_indexed(const aaruformat_context *ctx);
+int32_t   bitstream_ensure_loaded(aaruformat_context *ctx);
+bool      bitstream_block_is_indexed(const aaruformat_context *ctx);
+int32_t   write_bitstream_blocks(aaruformat_context *ctx);
+void      free_bitstreams(aaruformat_context *ctx);
 int32_t decode_ddt_entry_v1(aaruformat_context *ctx, uint64_t sector_address, uint64_t *offset, uint64_t *block_offset,
                             uint8_t *sector_status);
 int32_t decode_ddt_entry_v2(aaruformat_context *ctx, uint64_t sector_address, bool negative, uint64_t *offset,
@@ -107,6 +114,7 @@ int32_t read_secondary_ddt_v2(aaruformat_context *ctx, uint64_t offset, uint64_t
 int32_t get_write_secondary_ddt_v2(aaruformat_context *ctx, uint64_t ddt_position, bool create,
                                    SecondaryDdtEntry **secondary);
 int32_t write_dirty_secondary_ddts_v2(aaruformat_context *ctx);
+int32_t ddt_resize_v2(aaruformat_context *ctx, uint64_t user_sectors, uint64_t overflow_sectors);
 void    free_write_secondary_ddts_v2(aaruformat_context *ctx);
 bool    set_ddt_tape(aaruformat_context *ctx, uint64_t sector_address, uint64_t offset, uint64_t block_offset,
                      uint8_t sector_status, uint64_t *ddt_entry);
@@ -121,6 +129,30 @@ void                  process_twin_sector_table(aaruformat_context *ctx, const I
 int32_t               verify_twin_sector_table(aaruformat_context *ctx, uint64_t offset);
 int32_t               write_twin_sector_table(aaruformat_context *ctx);
 void                  free_twin_sectors(aaruformat_context *ctx);
+void                  free_track_layout(aaruformat_context *ctx);
+uint64_t              track_layout_key(uint32_t head, uint16_t track, uint8_t subtrack);
+TrackLayoutTrackEntry *track_layout_find(const aaruformat_context *ctx, uint32_t head, uint16_t track,
+                                         uint8_t subtrack);
+TrackLayoutTrackEntry *track_layout_get(aaruformat_context *ctx, uint32_t head, uint16_t track, uint8_t subtrack);
+bool                  track_layout_reserve(TrackLayoutTrackEntry *entry, uint32_t count);
+TrackLayoutTrackEntry **track_layout_sorted(const aaruformat_context *ctx, uint32_t *count);
+int32_t write_track_layout(aaruformat_context *ctx);
+void    process_track_layout(aaruformat_context *ctx, const IndexEntry *entry);
+int32_t verify_track_layout(aaruformat_context *ctx, uint64_t offset);
+void track_layout_note_lba_write(aaruformat_context *ctx, uint64_t sector_address);
+bool track_layout_nothing_written(const aaruformat_context *ctx);
+void track_layout_mapped_ends(const aaruformat_context *ctx, uint64_t *user_end, uint64_t *overflow_end);
+bool track_layout_mapping_address(const TrackLayoutMapping *mapping, const uint16_t *skew, uint16_t skew_entries,
+                                  uint32_t head, uint16_t track, uint16_t id_sector, uint64_t *address);
+bool track_layout_mapping_location(const TrackLayoutMapping *mapping, const uint16_t *skew, uint16_t skew_entries,
+                                   uint64_t address, uint32_t *head, uint16_t *track, uint16_t *id_sector);
+const uint16_t *track_layout_mapping_skew(const aaruformat_context *ctx, const TrackLayoutMapping *mapping,
+                                          uint16_t *entries);
+uint32_t        track_layout_nominal_size(const aaruformat_context *ctx, uint64_t sector_address, bool negative);
+bool            track_layout_alias_source(const aaruformat_context *ctx, uint64_t sector_address, uint64_t *source);
+bool            track_layout_unwritable(const aaruformat_context *ctx, uint64_t sector_address);
+bool            track_layout_stream_read(aaruformat_context *ctx, uint64_t sector_address, uint8_t *data,
+                                         uint32_t *length, uint8_t *sector_status, int32_t *result);
 
 /** Widest floppy tag record: a 16-bit length and a tag of up to 65535 bytes. */
 #define FLOPPY_TAG_MAX_RECORD (UINT16_MAX + 2U)

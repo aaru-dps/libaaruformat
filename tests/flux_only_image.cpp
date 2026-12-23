@@ -608,3 +608,29 @@ TEST_F(FluxOnlyImageFixture, damaged_flux_blocks_are_recovered_by_erasure_coding
 
     std::remove(kPath);
 }
+
+/// The media type of a flux image is known after it is dumped: it can be changed before closing, and is kept.
+TEST_F(FluxOnlyImageFixture, media_type_changed_after_create_is_kept)
+{
+    constexpr const char *kPath = "test_flux_media_type.aif";
+
+    void *context = create_image(kPath, /*sectors=*/0);
+    ASSERT_NE(context, nullptr) << "Cannot create flux-only image";
+    ASSERT_EQ(write_capture(context, 0), AARUF_STATUS_OK);
+
+    // DOS_35_HD
+    ASSERT_EQ(aaruf_set_media_type(context, 199), AARUF_STATUS_OK);
+    ASSERT_EQ(aaruf_close(context), AARUF_STATUS_OK);
+
+    context = aaruf_open(kPath, /*resume=*/false, /*options=*/nullptr);
+    ASSERT_NE(context, nullptr) << "Cannot open flux-only image";
+
+    ImageInfo info{};
+    ASSERT_EQ(aaruf_get_image_info(context, &info), AARUF_STATUS_OK);
+    EXPECT_EQ(info.MediaType, 199u);
+
+    // Not when reading
+    EXPECT_EQ(aaruf_set_media_type(context, 1), AARUF_READ_ONLY);
+    EXPECT_EQ(aaruf_close(context), AARUF_STATUS_OK);
+    remove(kPath);
+}

@@ -646,6 +646,12 @@ static int32_t twin_read_common(void *context, const uint64_t sector_address, co
     res = twin_validate_address(ctx, sector_address, negative);
     if(res != AARUF_STATUS_OK) return res;
 
+    // An alias of a floppy piece table reads the logical sector it copies
+    uint64_t alias_source = 0;
+
+    if(!negative && track_layout_alias_source(ctx, sector_address, &alias_source))
+        return twin_read_common(context, alias_source, false, twin_index, operation, data, length, sector_status, tag);
+
     const uint64_t        index = twin_internal_index(ctx, sector_address, negative);
     TwinSectorGroupEntry *group = twin_find_group(ctx, index);
 
@@ -801,6 +807,14 @@ static int32_t twin_write_common(void *context, const uint64_t sector_address, c
 
     res = twin_validate_address(ctx, sector_address, negative);
     if(res != AARUF_STATUS_OK) return res;
+
+    // An alias of a floppy piece table, or a logical sector of a floppy byte stream, has no physical sector of its
+    // own, so no twins either
+    if(!negative && track_layout_unwritable(ctx, sector_address))
+    {
+        FATAL("Sector %" PRIu64 " has no physical sector of its own in the floppy mappings", sector_address);
+        return AARUF_ERROR_INVALID_FLOPPY_MAPPING;
+    }
 
     const uint64_t        index = twin_internal_index(ctx, sector_address, negative);
     TwinSectorGroupEntry *group = twin_find_group(ctx, index);

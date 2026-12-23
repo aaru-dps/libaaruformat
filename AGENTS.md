@@ -54,6 +54,7 @@ libaaruformat/
 │   ├── erasure.c      # Erasure coding read/write integration
 │   ├── twin.c         # Twin sectors (several physical sectors per address, TWTB)
 │   ├── floppy_tags.c  # Floppy sector tags (address/data marks, checksums, Amiga labels, weak masks…)
+│   ├── track_layout.c # Floppy track layout (TKLY): physical tracks, sectors in physical order, address mappings
 │   ├── open.c         # Image opening (V1/V2, backup header recovery)
 │   ├── close.c        # Image closing and resource cleanup
 │   ├── close_write.c  # Write finalization (DDT, metadata, index serialization)
@@ -191,6 +192,16 @@ fields/Apple tags). `src/twin.c` runs the normal long/tag functions with the twi
 per-sector slots, plus `ctx->twin_write_*` / `ctx->twin_read_*` data overrides honoured by `aaruf_write_sector()` and
 `aaruf_read_sector()`. Sets `AARU_FEATURE_ROCOMPAT_TWIN_SECTORS`.
 
+### Floppy Track Layout
+Physical floppy tracks over the linear DDT, in `src/track_layout.c` and the `TKLY` block. Every track lists its
+sectors in physical order with their ID fields as recorded and flags. Address mappings (`aaruf_set_floppy_mappings`,
+validated as a whole, settable only before the first write) give sectors fixed addresses among the user sectors or in
+the overflow area; repeated IDs are twins; anything else takes the next loose overflow address, and the single-level
+DDT grows to hold it (`ddt_resize_v2`). Track writes go through the ordinary sector and twin functions; sectors
+written by address that a mapping covers get generated records (`LogicalOrder`). The block is written at close only,
+like `TWTB`, and sets `AARU_FEATURE_ROCOMPAT_TRACK_LAYOUT`. The public structures are naturally aligned and checked
+for size when building, as Aaru passes them to the library as they are.
+
 ## Testing
 
 Tests are in the `tests/` directory using Google Test framework:
@@ -208,9 +219,14 @@ Tests are in the `tests/` directory using Google Test framework:
 - `mode2_nocrc.cpp`, `mode2_errored.cpp` - CD Mode 2 edge cases
 - `twin_sectors.cpp` - Twin sectors (block, CD, DVD, Apple, multi-level DDT, resume, EC recovery)
 - `floppy_tags.cpp` - Floppy sector tags of fixed and variable width, with twins and resume
+- `track_layout.cpp` - Floppy track layout: mappings, physical tracks, generated records, growth, TKLY block
+- `track_layout_teledisk.cpp` - Track layouts of real TeleDisk images (2M, XDF, 2MGUI, over-formatted DOS), read by
+  the test-only `teledisk_reader.h`
 - `flush_checkpoint.cpp` - Reading back sectors being written, `aaruf_flush()` checkpoints, compression changes while writing
 - `resume_changes.cpp` - Changes made to a resumed image are stored: long sectors, metadata, dropped checksums
 - `flux_only_image.cpp` - Images with flux captures only, flux captures added when resuming, images with neither sectors nor flux captures
+- `set_sectors.cpp` - User and overflow sectors and sector size set after creating: images without sectors getting them, sectors written never moving, floppy dumps resumed after stopping and after finishing
+- `dumphw_tracks.cpp` - Dump hardware tracks block (DMPT): round trip, stale entry count skipped on close, validation, images without sectors, erasure coding recovery
 - `hash_map.cpp` - Deduplication hash map with 128-bit keys
 
 Test data files are in `tests/data/`.

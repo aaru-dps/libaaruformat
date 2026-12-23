@@ -229,6 +229,7 @@ AARU_EXPORT int32_t AARU_CALL aaruf_verify_image(void *context)
     const unsigned int entry_count    = utarray_len(index_entries);
     bool               has_ddt_block  = false;
     bool               has_flux_block = false;
+    bool               has_bitstream_block = false;
 
     for(unsigned int i = 0; i < entry_count; i++)
     {
@@ -239,6 +240,7 @@ AARU_EXPORT int32_t AARU_CALL aaruf_verify_image(void *context)
            entry->dataType == kDataTypeUserData)
             has_ddt_block = true;
         if(entry->blockType == FluxDataBlock) has_flux_block = true;
+        if(entry->blockType == BitstreamDataBlock) has_bitstream_block = true;
 
         if(aaruf_fseek(ctx->imageStream, (aaru_off_t)entry->offset, SEEK_SET) != 0)
         {
@@ -517,11 +519,62 @@ AARU_EXPORT int32_t AARU_CALL aaruf_verify_image(void *context)
                 crc64_context = NULL;
                 break;
             }
+            case DumpHardwareTracksBlock:
+            {
+                DumpHardwareTracksHeader dumphw_tracks_header;
+                read_bytes = fread(&dumphw_tracks_header, 1, sizeof(DumpHardwareTracksHeader), ctx->imageStream);
+                if(read_bytes != sizeof(DumpHardwareTracksHeader) ||
+                   dumphw_tracks_header.identifier != DumpHardwareTracksBlock)
+                {
+                    FATAL("Could not read dump hardware tracks header");
+                    status = AARUF_ERROR_CANNOT_READ_BLOCK;
+                    goto cleanup;
+                }
+
+                crc64_context = aaruf_crc64_init();
+                if(crc64_context == NULL)
+                {
+                    FATAL("Could not initialize CRC64 context");
+                    status = AARUF_ERROR_CANNOT_READ_BLOCK;
+                    goto cleanup;
+                }
+
+                status = update_crc64_from_stream(ctx->imageStream, dumphw_tracks_header.length, buffer, VERIFY_SIZE,
+                                                  crc64_context, "dump hardware tracks block");
+                if(status != AARUF_STATUS_OK) goto cleanup;
+
+                if(aaruf_crc64_final(crc64_context, &crc64) != 0)
+                {
+                    FATAL("Could not finalize CRC64 for dump hardware tracks block");
+                    status = AARUF_ERROR_CANNOT_READ_BLOCK;
+                    goto cleanup;
+                }
+
+                if(crc64 != dumphw_tracks_header.crc64)
+                {
+                    FATAL("Expected dump hardware tracks CRC 0x%16llX but got 0x%16llX", dumphw_tracks_header.crc64,
+                          crc64);
+                    status = AARUF_ERROR_INVALID_BLOCK_CRC;
+                    goto cleanup;
+                }
+
+                aaruf_crc64_free(crc64_context);
+                crc64_context = NULL;
+                break;
+            }
             case TwinSectorTable:
                 status = verify_twin_sector_table(ctx, entry->offset);
                 if(status != AARUF_STATUS_OK)
                 {
                     FATAL("Twin sector table at %" PRIu64 " failed verification", entry->offset);
+                    goto cleanup;
+                }
+                break;
+            case TrackLayoutBlock:
+                status = verify_track_layout(ctx, entry->offset);
+                if(status != AARUF_STATUS_OK)
+                {
+                    FATAL("Track layout block at %" PRIu64 " failed verification", entry->offset);
                     goto cleanup;
                 }
                 break;
@@ -531,11 +584,11 @@ AARU_EXPORT int32_t AARU_CALL aaruf_verify_image(void *context)
         }
     }
 
-    /* An image must contain either a user-data DDT or a flux data block (flux-only images are
-     * legitimate). If neither is present the index is structurally invalid. */
-    if(!has_ddt_block && !has_flux_block)
+    /* An image must contain a user-data DDT, a flux data block or a bitstream data block (images without sectors are
+     * legitimate). If none is present the index is structurally invalid. */
+    if(!has_ddt_block && !has_flux_block && !has_bitstream_block)
     {
-        FATAL("Image contains neither a user-data DDT nor a flux data block");
+        FATAL("Image contains no user-data DDT, flux data block or bitstream data block");
         status = AARUF_ERROR_CANNOT_READ_INDEX;
         goto cleanup;
     }

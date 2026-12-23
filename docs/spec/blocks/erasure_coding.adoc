@@ -110,7 +110,7 @@ typedef struct StripeGroupDescriptor
 |0 |Data |User data blocks (DBLK with DataType=UserData). Consecutive stripe assignment.
 |1 |DDT-Secondary |Secondary DDT subtables. Batch parity at finalization, in as many stripes as needed.
 |2 |DDT-Primary |Primary DDT block. Batch parity (K=1 typical, producing M replicas).
-|3 |Metadata |All non-data, non-DDT, non-index blocks: media tags (DBLK with non-UserData types), TracksBlock, ChecksumBlock, GeometryBlock, MetadataBlock, DumpHardwareBlock, CicmBlock, AaruMetadataJsonBlock, etc. Batch parity at finalization, in as many stripes as needed.
+|3 |Metadata |All non-data, non-DDT, non-index blocks: media tags (DBLK with non-UserData types), TracksBlock, ChecksumBlock, GeometryBlock, MetadataBlock, DumpHardwareBlock, DumpHardwareTracksBlock, CicmBlock, AaruMetadataJsonBlock, etc. Batch parity at finalization, in as many stripes as needed.
 |4 |Index |Index block. Batch parity (K=1, producing M replicas)—strongest protection for this critical structure.
 |===
 
@@ -195,7 +195,7 @@ Parity computation uses the following optimizations:
 The metadata group protects blocks with varying header formats:
 
 * **DataBlock** entries (media tags, sector prefix/suffix, subchannel, etc.): on-disk size computed as `sizeof(BlockHeader) + cmpLength`, read directly from the block's `BlockHeader`.
-* **Non-DataBlock** entries (TracksBlock, ChecksumBlock, GeometryBlock, DumpHardwareBlock, MetadataBlock, CicmBlock, AaruMetadataJsonBlock): these block types have different header layouts with no `cmpLength` field at the `BlockHeader` offset. On-disk size is computed from the gap between consecutive index entry offsets.
+* **Non-DataBlock** entries (TracksBlock, ChecksumBlock, GeometryBlock, DumpHardwareBlock, DumpHardwareTracksBlock, MetadataBlock, CicmBlock, AaruMetadataJsonBlock): these block types have different header layouts with no `cmpLength` field at the `BlockHeader` offset. On-disk size is computed from the gap between consecutive index entry offsets.
 
 CAUTION: Reading a non-DataBlock header as a `BlockHeader` and accessing the `cmpLength` field produces garbage values, as the bytes at that offset correspond to entirely different fields in each block type's header struct.
 

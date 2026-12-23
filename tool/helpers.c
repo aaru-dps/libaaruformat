@@ -1563,6 +1563,50 @@ const char *media_type_to_string(MediaType type)
             return "HyperFlex (12Mb)";
         case HF24:
             return "HyperFlex (24Mb)";
+        case THOMSON_35_SS_DD:
+            return "Thomson 3.5\" double density floppy";
+        case THOMSON_525_SS_DD:
+            return "Thomson 5.25\" double density floppy";
+        case THOMSON_525_SS_SD:
+            return "Thomson 5.25\" single density floppy";
+        case TRDOS_525_DS_DD:
+            return "ZX Spectrum TR-DOS 5.25\" floppy";
+        case TRDOS_35_DS_DD:
+            return "ZX Spectrum TR-DOS 3.5\" floppy";
+        case TRS80_525_SS_SD_35:
+            return "TRS-80 5.25\" single density (35 tracks) floppy";
+        case TRS80_525_SS_SD_40:
+            return "TRS-80 5.25\" single density (40 tracks) floppy";
+        case TRS80_525_SS_DD:
+            return "TRS-80 5.25\" double density floppy";
+        case TRS80_525_DS_DD:
+            return "TRS-80 5.25\" double-sided double density floppy";
+        case HP_35_SS_DD:
+            return "HP 9121 3.5\" single-sided floppy";
+        case HP_35_DS_DD:
+            return "HP 9122 3.5\" double-sided floppy";
+        case KAYPRO_525_SS_DD:
+            return "Kaypro II 5.25\" floppy";
+        case OSBORNE_525_SS_SD:
+            return "Osborne 1 5.25\" single density floppy";
+        case OSBORNE_525_SS_DD:
+            return "Osborne 5.25\" double density floppy";
+        case KAYPRO_525_DS_DD:
+            return "Kaypro 4 5.25\" floppy";
+        case ADAM_525_SS_DD:
+            return "Coleco Adam 5.25\" single-sided floppy";
+        case ADAM_525_DS_DD:
+            return "Coleco Adam 5.25\" double-sided floppy";
+        case EMU_525_SS_SD:
+            return "E-mu Emulator 5.25\" floppy";
+        case EMU_525_DS_SD:
+            return "E-mu Emulator II 5.25\" floppy";
+        case EMU_35_DS_SD:
+            return "E-mu SP-1200 3.5\" floppy";
+        case ARBURG_DATA:
+            return "Arburg data 3.5\" floppy";
+        case ARBURG_SYSTEM:
+            return "Arburg system 3.5\" floppy";
 
         case AtariLynxCard:
             return "Atari Lynx card";

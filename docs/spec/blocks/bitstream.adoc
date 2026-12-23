@@ -1,8 +1,9 @@
 === 💾 Bitstream Data Block (`BITS`)
 
-The `BITS` block contains a list of all known bitstream captures.
+The `BITS` block contains the list of all bitstreams in the image.
 
-A *bitstream* is derived by interpreting flux transitions using an encoding scheme timing table.
+A *bitstream* is the sequence of cells recorded on a track: every clock and data cell of its encoding, not the decoded bytes.
+It is derived by interpreting flux transitions with the timing of an encoding, or imported from a bitstream image format.
 While bitstreams sit below sector-level data in the hierarchy, they are still a higher abstraction than raw flux transitions.
 
 Storing bitstream data is valuable because multiple dumps from the same media often produce inconsistent and incomparable flux transitions.
@@ -11,15 +12,30 @@ However, once decoded into bitstreams—regardless of whether sector-level user 
 Bitstream-level representations are also preferred in low-level emulation scenarios.
 Emulators, such as floppy drive emulators, can reconstruct original media more effectively using bitstream data than flux data.
 
-Bitstream data is stored in `DataBlocks` with the `bitstream` data type.
-Each image must contain exactly one deduplication table of this data type, and that table must have a single level.
+An image has at most one `BITS` block, and the block has *one* bitstream per head, track and subtrack: the most correct representation of that track that can be derived from everything known about it.
+The variation between captures of a track belongs to the flux data (`FLUX`), not here.
+A later bitstream for the same head, track and subtrack replaces the earlier one.
 
-NOTE: Bitstream deduplication tables provide a reference for associating bitstream captures and their corresponding data blocks.
+The bitstream system uses two block types, as flux data does:
+
+* `BitstreamDataBlock` (`BITS` / `0x53544942`): the header, one entry per bitstream, and the provenance strings.
+* `DataStreamPayloadBlock` (`DSPL` / `0x4C505344`), with data type `BitstreamData` (90): the cells and the other streams of one bitstream.
+
+Each entry's `payloadOffset` points to its `DataStreamPayloadBlock`, stored divided by the block alignment given by `blockAlignmentShift` in the header, as in the flux data block.
 
 ==== Structure Definition
 
 [source,c]
-/* Undefined */
+#define BITSTREAM_DATA_MAGIC 0x53544942
+/** Bitstream data block header */
+typedef struct BitstreamHeader
+{
+    uint32_t identifier;          ///< Block identifier, must be BlockType::BitstreamDataBlock (0x53544942).
+    uint32_t entries;             ///< Number of BitstreamEntry records following this header.
+    uint8_t  blockAlignmentShift; ///< Block alignment shift: 2^blockAlignmentShift = block alignment boundary in bytes.
+    uint32_t provenanceLength;    ///< Length in bytes of the provenance strings following the entries.
+    uint64_t crc64;               ///< CRC64-ECMA of the entries and the provenance strings (header excluded).
+} BitstreamHeader;
 
 ==== Field Descriptions
 
@@ -33,23 +49,51 @@ NOTE: Bitstream deduplication tables provide a reference for associating bitstre
 |uint32_t
 |4 bytes
 |identifier
-|The bitstream data block identifier, always `BITS`
+|The bitstream data block identifier, always `BITS` (`0x53544942`)
 
-|uint16_t
-|2 bytes
+|uint32_t
+|4 bytes
 |entries
-|The number of entries following this header
+|The number of bitstream entries following this header
+
+|uint8_t
+|1 byte
+|blockAlignmentShift
+|Block alignment shift: 2^blockAlignmentShift = block alignment boundary in bytes. Used to decode the `payloadOffset` of the entries.
+
+|uint32_t
+|4 bytes
+|provenanceLength
+|Length in bytes of the provenance strings that follow the entries. 0 when there are none.
 
 |uint64_t
 |8 bytes
 |crc64
-|The CRC64-ECMA checksum of the data following this header
+|The CRC64-ECMA checksum of the entries and the provenance strings following this header
 |===
 
 ==== Bitstream entries
 
 [source,c]
-/* Undefined */
+/** Bitstream entry, describes the bitstream of one track */
+typedef struct BitstreamEntry
+{
+    uint32_t head;            ///< Head the bitstream corresponds to.
+    uint16_t track;           ///< Track the bitstream corresponds to.
+    uint8_t  subtrack;        ///< Substep of the track the bitstream corresponds to.
+    uint8_t  construction;    ///< How the bitstream was built (BitstreamConstruction).
+    uint16_t encoding;        ///< Encoding of the track (FloppyEncoding).
+    uint16_t flags;           ///< Bitstream flags.
+    uint32_t bitLength;       ///< Number of cells in the bitstream.
+    uint64_t nominalCellTime; ///< Nominal duration of a cell, in picoseconds. 0 if unknown.
+    uint32_t writeSplice;     ///< Cell where the track's write starts and ends. Valid with HasWriteSplice.
+    uint16_t indexCount;      ///< Number of index offsets.
+    uint16_t agreement;       ///< Cells identical across the revolutions used, per 10 000. 0xFFFF if unknown.
+    uint32_t cellRunCount;    ///< Number of cell time runs.
+    uint32_t sourceCount;     ///< Number of sources.
+    uint32_t provenance;      ///< Byte offset of the provenance string. 0xFFFFFFFF if none.
+    uint64_t payloadOffset;   ///< Offset of the DataStreamPayloadBlock, divided by (1 << blockAlignmentShift).
+} BitstreamEntry;
 
 ==== Field Descriptions
 
@@ -63,22 +107,124 @@ NOTE: Bitstream deduplication tables provide a reference for associating bitstre
 |uint32_t
 |4 bytes
 |head
-|Head the data corresponds to.
+|Head the bitstream corresponds to.
 
 |uint16_t
 |2 bytes
 |track
-|Track the data corresponds to.
+|Track the bitstream corresponds to.
 
 |uint8_t
 |1 byte
 |subtrack
-|Substep of a track that the data corresponds to.
+|Substep of the track the bitstream corresponds to: 0 to 3 for quarter tracks, 0 to 1 for half tracks, 0 otherwise.
+
+|uint8_t
+|1 byte
+|construction
+|How the bitstream was built. See the table below.
+
+|uint16_t
+|2 bytes
+|encoding
+|Encoding of the track, with the values of the track layout's `FloppyEncoding`. `Mixed` when the track has more than one.
+
+|uint16_t
+|2 bytes
+|flags
+|Bitstream flags. See the table below.
+
+|uint32_t
+|4 bytes
+|bitLength
+|Number of cells in the bitstream: one revolution, starting at the first index offset when there is one.
 
 |uint64_t
 |8 bytes
-|tableEntry
-|Entry number in the deduplication table where the data corresponding to this bitstream entry is stored
+|nominalCellTime
+|Nominal duration of one cell, in picoseconds, as the flux resolutions. 0 if unknown. Tracks whose cell time changes along the track describe it with cell time runs.
+
+|uint32_t
+|4 bytes
+|writeSplice
+|Cell where the write of the track starts and ends, for emulators that play the track as a loop. Valid only with `HasWriteSplice`.
+
+|uint16_t
+|2 bytes
+|indexCount
+|Number of index offsets. 0 for media with no index; 1 for most tracks; more for hard-sectored media, whose sector holes follow the index.
+
+|uint16_t
+|2 bytes
+|agreement
+|Share of cells that were identical in every revolution used to build the bitstream, per 10 000. 0xFFFF if unknown, as for imported bitstreams.
+
+|uint32_t
+|4 bytes
+|cellRunCount
+|Number of cell time runs in the payload.
+
+|uint32_t
+|4 bytes
+|sourceCount
+|Number of sources in the payload.
+
+|uint32_t
+|4 bytes
+|provenance
+|Byte offset, in the provenance strings, of the string that says how the bitstream was made. 0xFFFFFFFF if none.
+
+|uint64_t
+|8 bytes
+|payloadOffset
+|Block-aligned file offset of the DataStreamPayloadBlock with this bitstream's streams, divided by (1 << blockAlignmentShift).
 |===
+
+===== Construction
+
+[cols="1,2,6",options="header"]
+|===
+|Value |Name |Meaning
+|0 |`Unknown` |Not recorded.
+|1 |`SingleRevolution` |The cells of one revolution of one capture.
+|2 |`Composite` |Spliced from several revolutions, inside gaps only. The sources say which revolution gave each part.
+|3 |`Consensus` |The cell-wise majority of several aligned revolutions.
+|4 |`Imported` |Read from a bitstream image format.
+|5 |`Joint` |Decoded from several revolutions at once.
+|===
+
+===== Flags
+
+[cols="1,2,6",options="header"]
+|===
+|Bit |Name |Meaning
+|0x0001 |`HasWeakMask` |The payload has a weak mask.
+|0x0002 |`HasWriteSplice` |`writeSplice` is valid.
+|===
+
+Other bits are reserved and must be 0.
+
+==== Provenance strings
+
+The provenance strings follow the entries.
+Each one is a UTF-8 string terminated by a NUL byte, and entries refer to them by the byte offset where they start.
+Several entries may share one string.
+A string says how its bitstreams were made, as a JSON object: for example the decoder, its version and its parameters, or the image format they were imported from.
+
+==== Payload
+
+The `DataStreamPayloadBlock` of a bitstream has data type `BitstreamData` (90) and holds these streams, in this order and with nothing between them:
+
+[cols="2,3,5",options="header"]
+|===
+|Stream |Length in bytes |Content
+|cells |`ceil(bitLength / 8)` |The cells, packed most significant bit first: cell 0 is bit 7 of the first byte. Unused bits of the last byte are 0.
+|index |`indexCount × 4` |Index offsets, `uint32_t` each: the cell at which each index pulse falls, in increasing order. The first one is the track's index; the next ones are sector holes.
+|weak |`ceil(bitLength / 8)` with `HasWeakMask`, else 0 |One bit per cell, in the same order as the cells: 1 when the cell is unstable from one revolution to the next. The cells keep the value most revolutions read.
+|cell time runs |`cellRunCount × 12` |Runs of `{uint32_t firstCell; uint64_t cellTime;}`, in increasing order of `firstCell`: from that cell on, cells last `cellTime` picoseconds.
+|sources |`sourceCount × 16` |Records of `{uint32_t captureIndex; uint32_t revolution; uint32_t firstCell; uint32_t lastCell;}`: the cells from `firstCell` to `lastCell` came from that revolution of that flux capture of the same head, track and subtrack.
+|===
+
+All the values are little-endian.
 
 To better understand the relationship between user data, bitstream data and flux data please refer to _Annex E_.

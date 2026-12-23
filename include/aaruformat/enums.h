@@ -198,7 +198,10 @@ typedef enum
     DataStreamPayloadBlock =
         0x4C505344,  ///< Block containing compressed data stream payload (e.g., flux data, bitstreams).
     ErasureCodingMapBlock = 0x424D4345,  ///< Block containing erasure coding stripe map and recovery metadata.
-    TwinSectorTable       = 0x42545754   ///< Block listing twin sectors (several physical sectors sharing one address).
+    TwinSectorTable       = 0x42545754,  ///< Block listing twin sectors (several physical sectors sharing one address).
+    TrackLayoutBlock      = 0x594C4B54,  ///< Block listing the physical layout of floppy tracks.
+    BitstreamDataBlock      = 0x53544942,  ///< Block listing the bitstreams of the tracks.
+    DumpHardwareTracksBlock = 0x54504D44   ///< Block listing the physical tracks read by each dump hardware entry.
 } BlockType;
 
 /**
@@ -333,6 +336,7 @@ typedef enum
 {
     AARU_FEATURE_ROCOMPAT_ERASURE      = 0x1,  ///< Image contains erasure coding parity blocks and recovery metadata.
     AARU_FEATURE_ROCOMPAT_TWIN_SECTORS = 0x2,  ///< Image contains a twin sector table (TWTB).
+    AARU_FEATURE_ROCOMPAT_TRACK_LAYOUT = 0x4,  ///< Image contains a floppy track layout (TKLY).
 } FeaturesCompatibleRo;
 
 /**
@@ -361,5 +365,25 @@ typedef enum
 #ifdef __clang__
 #pragma clang diagnostic pop
 #endif
+
+/**
+ * \enum FloppyDriveType
+ * \brief Size of the floppy drive a dump hardware entry is, as the Dump Hardware Tracks block records it.
+ *
+ * Floppy drives cannot report what they are, so the user says. Values go by size; once released they are stable,
+ * and new ones are added at the end.
+ */
+typedef enum
+{
+    FloppyDriveTypeUnknown          = 0, ///< Not a floppy drive, or its size is not known.
+    FloppyDriveTypeTwoInch          = 1, ///< 2" drive, as Zenith's Minisport has.
+    FloppyDriveTypeTwoAndHalfInch   = 2, ///< 2.5" drive, as Sharp's pocket computers have.
+    FloppyDriveTypeThreeInch        = 3, ///< 3" drive.
+    FloppyDriveTypeThreeAndQuarter  = 4, ///< 3.25" drive, as Tabor's and Dysan's were.
+    FloppyDriveTypeThreeAndHalf     = 5, ///< 3.5" drive.
+    FloppyDriveTypeFourInch         = 6, ///< 4" drive.
+    FloppyDriveTypeFiveQuarter      = 7, ///< 5.25" drive.
+    FloppyDriveTypeEightInch        = 8  ///< 8" drive.
+} FloppyDriveType;
 
 #endif  // LIBAARUFORMAT_ENUMS_H

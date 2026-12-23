@@ -58,7 +58,7 @@ Length is defined by `GUID_SIZE`.
 When `AARU_FEATURE_INCOMPAT_SECTOR_SIZE_SHIFT` is set in featureIncompatible, it holds instead a shift, and the biggest sector is up to 1 << biggestSectorSize bytes. Writers use it only for sizes that do not fit in 16 bits, rounding them up to the next power of two.
 | featureCompatible | uint64_t | Bitmask of features that, even if not implemented, still allow reading and writing the image.
 
-| featureCompatibleRo | uint64_t | Bitmask of features that allow read-only processing of the image if unsupported. Bit 0: erasure coding (`AARU_FEATURE_ROCOMPAT_ERASURE`). Bit 1: twin sector table (`AARU_FEATURE_ROCOMPAT_TWIN_SECTORS`).
+| featureCompatibleRo | uint64_t | Bitmask of features that allow read-only processing of the image if unsupported. Bit 0: erasure coding (`AARU_FEATURE_ROCOMPAT_ERASURE`). Bit 1: twin sector table (`AARU_FEATURE_ROCOMPAT_TWIN_SECTORS`). Bit 2: floppy track layout (`AARU_FEATURE_ROCOMPAT_TRACK_LAYOUT`).
 
 | featureIncompatible | uint64_t | Bitmask of features that must be supported to read or write the image at all. Bit 0: Zstandard compressed blocks (`AARU_FEATURE_INCOMPAT_ZSTD`). Bit 1: biggestSectorSize holds a shift (`AARU_FEATURE_INCOMPAT_SECTOR_SIZE_SHIFT`).
 |===

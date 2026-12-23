@@ -658,7 +658,7 @@ void ec_finalize(aaruformat_context *ctx)
 
     /* --- Group 3: Metadata — all blocks that are not data/parity, DDT, or index.
      * These include TracksBlock, ChecksumBlock, GeometryBlock, MetadataBlock, DumpHardwareBlock,
-     * CicmBlock, AaruMetadataJsonBlock, and DataBlock with non-UserData types (media tags,
+     * DumpHardwareTracksBlock, CicmBlock, AaruMetadataJsonBlock, and DataBlock with non-UserData types (media tags,
      * sector prefix/suffix, subchannel, etc.).
      *
      * IMPORTANT: non-DataBlock types have different header layouts. We cannot read their

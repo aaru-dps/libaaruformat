@@ -4338,6 +4338,117 @@ static void write_dumphw_block(aaruformat_context *ctx)
 }
 
 /**
+ * @brief Removes every Dump Hardware Tracks block from the index.
+ *
+ * @param ctx Pointer to the aaruformat context.
+ *
+ * @internal
+ */
+static void remove_dumphw_tracks_index_entries(aaruformat_context *ctx)
+{
+    for(int k = utarray_len(ctx->index_entries) - 1; k >= 0; k--)
+    {
+        const IndexEntry *entry = (IndexEntry *)utarray_eltptr(ctx->index_entries, k);
+
+        if(entry && entry->blockType == DumpHardwareTracksBlock && entry->dataType == 0)
+        {
+            TRACE("Found existing dump hardware tracks block index entry at position %d, removing", k);
+            utarray_erase(ctx->index_entries, k, 1);
+            ctx->dirty_index_block = true;
+        }
+    }
+}
+
+/**
+ * @brief Serializes the Dump Hardware Tracks block to the image file.
+ *
+ * Writes the dump hardware tracks block kept in the context, header and payload exactly as validated by
+ * aaruf_set_dumphw_tracks() or loaded on open, at the end of the file aligned to the block alignment, and replaces any
+ * previous index entry of the block with one pointing to it.
+ *
+ * The block describes the entries of the Dump Hardware block one by one, so it is only written when its entries
+ * equal the entries of the Dump Hardware block written on close. When they differ (for example aaruf_set_dumphw()
+ * was called with a different number of entries after aaruf_set_dumphw_tracks()), the block is stale: it is skipped
+ * and any previous index entry of it removed. It is also only removed if it was cleared with
+ * aaruf_clear_dumphw_tracks().
+ *
+ * A block loaded from a resumed image and not changed is not written again while its index entry is still there.
+ *
+ * @param ctx Pointer to the aaruformat context.
+ *
+ * @internal
+ */
+static void write_dumphw_tracks_block(aaruformat_context *ctx)
+{
+    if(ctx->dumphw_tracks_block == NULL || ctx->dumphw_tracks_block_length < sizeof(DumpHardwareTracksHeader))
+    {
+        TRACE("No dump hardware tracks to write, removing any previous dump hardware tracks block from the index");
+        remove_dumphw_tracks_index_entries(ctx);
+
+        return;
+    }
+
+    DumpHardwareTracksHeader header;
+    memcpy(&header, ctx->dumphw_tracks_block, sizeof(DumpHardwareTracksHeader));
+
+    const uint16_t dumphw_entries = dumphw_entry_count(ctx);
+
+    if(header.entries == 0 || header.entries != dumphw_entries)
+    {
+        TRACE("Dump hardware tracks block has %u entries but the dump hardware block has %u, skipping it as stale",
+              header.entries, dumphw_entries);
+        remove_dumphw_tracks_index_entries(ctx);
+
+        return;
+    }
+
+    if(!ctx->dirty_dumphw_tracks_block)
+    {
+        for(unsigned int k = 0; k < utarray_len(ctx->index_entries); k++)
+        {
+            const IndexEntry *entry = (IndexEntry *)utarray_eltptr(ctx->index_entries, k);
+
+            if(entry && entry->blockType == DumpHardwareTracksBlock && entry->dataType == 0)
+            {
+                TRACE("Dump hardware tracks block unchanged and still indexed, keeping it");
+
+                return;
+            }
+        }
+    }
+
+    aaruf_fseek(ctx->imageStream, 0, SEEK_END);
+    aaru_off_t     block_position = aaruf_ftell(ctx->imageStream);
+    const uint64_t alignment_mask = (1ULL << ctx->user_data_ddt_header.blockAlignmentShift) - 1;
+
+    if(block_position & alignment_mask)
+    {
+        const uint64_t aligned_position = block_position + alignment_mask & ~alignment_mask;
+        aaruf_fseek(ctx->imageStream, aligned_position, SEEK_SET);
+        block_position = aligned_position;
+    }
+
+    TRACE("Writing dump hardware tracks block at position %" PRId64, (int64_t)block_position);
+
+    if(fwrite(ctx->dumphw_tracks_block, ctx->dumphw_tracks_block_length, 1, ctx->imageStream) != 1)
+    {
+        TRACE("Could not write dump hardware tracks block");
+
+        return;
+    }
+
+    remove_dumphw_tracks_index_entries(ctx);
+
+    IndexEntry index_entry;
+    index_entry.blockType = DumpHardwareTracksBlock;
+    index_entry.dataType  = 0;
+    index_entry.offset    = block_position;
+    utarray_push_back(ctx->index_entries, &index_entry);
+    ctx->dirty_index_block = true;
+    TRACE("Added dump hardware tracks block index entry at offset %" PRIu64, (uint64_t)block_position);
+}
+
+/**
  * @brief Serialize the CICM XML metadata block to the image file.
  *
  * This function writes a CicmBlock containing embedded CICM (Canary Islands Computer Museum) XML
@@ -5659,6 +5770,13 @@ int32_t aaruf_finalize_write(aaruformat_context *ctx)
         if(res != AARUF_STATUS_OK) return res;
     }
 
+    // Write the floppy track layout (after the DDTs, which hold the addresses it refers to)
+    if(ctx->dirty_track_layout)
+    {
+        res = write_track_layout(ctx);
+        if(res != AARUF_STATUS_OK) return res;
+    }
+
     // Finalize checksums and write checksum block
     if(ctx->dirty_checksum_block) write_checksum_block(ctx);
 
@@ -5672,9 +5790,18 @@ int32_t aaruf_finalize_write(aaruformat_context *ctx)
         if(res != AARUF_STATUS_OK) return res;
     }
 
-    // A valid image has sectors, flux captures, or both. One created without sectors that got no flux capture has
-    // neither: it is finished as any other, so nothing is left half written, but the caller is told.
-    const bool no_content = ctx->no_user_data_ddt && !flux_block_is_indexed(ctx);
+    // Write the bitstream block
+    if(ctx->dirty_bitstream_block)
+    {
+        res = write_bitstream_blocks(ctx);
+        if(res != AARUF_STATUS_OK) return res;
+    }
+
+    // A valid image has sectors, flux captures, bitstreams, or any combination. One created without sectors that got
+    // neither flux captures nor bitstreams has none: it is finished as any other, so nothing is left half written, but
+    // the caller is told.
+    const bool no_content =
+        ctx->no_user_data_ddt && !flux_block_is_indexed(ctx) && !bitstream_block_is_indexed(ctx);
 
     // Write MODE 2 subheader data block
     if(ctx->dirty_mode2_subheaders_block) write_mode2_subheaders_block(ctx);
@@ -5722,6 +5849,9 @@ int32_t aaruf_finalize_write(aaruformat_context *ctx)
 
     // Write dump hardware block if any
     if(ctx->dirty_dumphw_block) write_dumphw_block(ctx);
+
+    // Write dump hardware tracks block if any and still matching the dump hardware block, or remove a stale one
+    if(ctx->dirty_dumphw_tracks_block || ctx->dirty_dumphw_block) write_dumphw_tracks_block(ctx);
 
     // Write CICM XML block if any
     if(ctx->dirty_cicm_block) write_cicm_block(ctx);

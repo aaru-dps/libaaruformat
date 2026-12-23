@@ -26,10 +26,13 @@
  * @see metadata.c
  */
 
+#include <inttypes.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
 #include "aaruformat.h"
+#include "internal.h"
 #include "log.h"
 
 /**
@@ -304,6 +307,320 @@ AARU_EXPORT int32_t AARU_CALL aaruf_set_media_sequence(void *context, const int3
     ctx->metadata_block_header.lastMediaSequence = last_sequence;
 
     TRACE("Exiting aaruf_set_media_sequence(%p, %d, %d) = AARUF_STATUS_OK", context, sequence, last_sequence);
+    return AARUF_STATUS_OK;
+}
+
+/**
+ * @brief Changes the media type of an image open for writing.
+ *
+ * The media type is given to aaruf_create(), before anything is written, but is not always known then: a floppy disk
+ * dumped as flux is known by the sectors decoded from it, after it has been dumped. This sets the type the header is
+ * written with when the image is closed, and the one aaruf_get_image_info() reports.
+ *
+ * @param context Pointer to the aaruformat context (must be a valid, write-enabled image context).
+ * @param media_type Media type, as aaruf_create() takes it.
+ *
+ * @return Returns one of the following status codes:
+ * @retval AARUF_STATUS_OK (0) The media type was changed.
+ * @retval AARUF_ERROR_NOT_AARUFORMAT (-1) The context is NULL or not an AaruFormat context.
+ * @retval AARUF_READ_ONLY (-22) The image is not open for writing.
+ *
+ * @warning The header is only written to the image file during aaruf_close().
+ */
+AARU_EXPORT int32_t AARU_CALL aaruf_set_media_type(void *context, const uint32_t media_type)
+{
+    TRACE("Entering aaruf_set_media_type(%p, %u)", context, media_type);
+
+    // Check context is correct AaruFormat context
+    if(context == NULL)
+    {
+        FATAL("Invalid context");
+
+        TRACE("Exiting aaruf_set_media_type() = AARUF_ERROR_NOT_AARUFORMAT");
+        return AARUF_ERROR_NOT_AARUFORMAT;
+    }
+
+    aaruformat_context *ctx = context;
+
+    // Not a libaaruformat context
+    if(ctx->magic != AARU_MAGIC)
+    {
+        FATAL("Invalid context");
+
+        TRACE("Exiting aaruf_set_media_type() = AARUF_ERROR_NOT_AARUFORMAT");
+        return AARUF_ERROR_NOT_AARUFORMAT;
+    }
+
+    // Check we are writing
+    if(!ctx->is_writing)
+    {
+        FATAL("Trying to write a read-only image");
+
+        TRACE("Exiting aaruf_set_media_type() = AARUF_READ_ONLY");
+        return AARUF_READ_ONLY;
+    }
+
+    ctx->header.mediaType     = media_type;
+    ctx->image_info.MediaType = media_type;
+
+    TRACE("Exiting aaruf_set_media_type() = AARUF_STATUS_OK");
+    return AARUF_STATUS_OK;
+}
+
+/** True if a sector of the overflow area holds anything, or a floppy track took a loose overflow address. */
+static bool overflow_in_use(const aaruformat_context *ctx)
+{
+    if(ctx->no_user_data_ddt || ctx->user_data_ddt2 == NULL) return false;
+
+    if(ctx->floppy_next_loose > ctx->floppy_mapped_overflow) return true;
+
+    const uint64_t first = ctx->user_data_ddt_header.negative + ctx->image_info.Sectors;
+
+    for(uint64_t i = first; i < ctx->user_data_ddt_header.entries; i++)
+        if(ctx->user_data_ddt2[i] != 0) return true;
+
+    return false;
+}
+
+/** Checks a context can have its sectors set: an AaruFormat one, open for writing, not a tape. */
+static int32_t sectors_settable(void *context, aaruformat_context **out)
+{
+    if(context == NULL)
+    {
+        FATAL("Invalid context");
+        return AARUF_ERROR_NOT_AARUFORMAT;
+    }
+
+    aaruformat_context *ctx = context;
+
+    if(ctx->magic != AARU_MAGIC)
+    {
+        FATAL("Invalid context");
+        return AARUF_ERROR_NOT_AARUFORMAT;
+    }
+
+    if(!ctx->is_writing)
+    {
+        FATAL("Trying to write a read-only image");
+        return AARUF_READ_ONLY;
+    }
+
+    if(ctx->is_tape)
+    {
+        FATAL("Tapes have no user or overflow sectors");
+        return AARUF_ERROR_INCORRECT_MEDIA_TYPE;
+    }
+
+    *out = ctx;
+    return AARUF_STATUS_OK;
+}
+
+/** Gives the image the user and overflow sectors asked, unless it has them; one without sectors stays so for none. */
+static int32_t resize_sectors(aaruformat_context *ctx, const uint64_t user_sectors, const uint64_t overflow_sectors)
+{
+    if(ctx->no_user_data_ddt && user_sectors == 0 && overflow_sectors == 0) return AARUF_STATUS_OK;
+
+    if(!ctx->no_user_data_ddt && user_sectors == ctx->image_info.Sectors &&
+       overflow_sectors == ctx->user_data_ddt_header.overflow)
+        return AARUF_STATUS_OK;
+
+    return ddt_resize_v2(ctx, user_sectors, overflow_sectors);
+}
+
+/**
+ * @brief Sets the number of user sectors of an image open for writing, as aaruf_create() takes it.
+ *
+ * It is given to aaruf_create(), but is not always known then: a floppy disk dumped as flux is created with no
+ * sectors, and its sectors are only known once its tracks are decoded, after it has been dumped. An image without
+ * sectors gets a single-level deduplication table here, and keeps its flux captures and bitstreams.
+ *
+ * Before any sector is written it can be set to any number that holds the floppy address mappings already set. Once
+ * sectors are written, they must not move: the same number changes nothing, as a resumed writer gives it again; a
+ * bigger one is taken while the overflow area, whose addresses come after the user sectors, holds nothing; a smaller
+ * one is refused. A multi-level deduplication table cannot change its size.
+ *
+ * @param context Pointer to the aaruformat context (must be a valid, write-enabled image context).
+ * @param sectors Number of user sectors.
+ *
+ * @return Returns one of the following status codes:
+ * @retval AARUF_STATUS_OK (0) The number is set, or already was.
+ * @retval AARUF_ERROR_NOT_AARUFORMAT (-1) The context is NULL or not an AaruFormat context.
+ * @retval AARUF_READ_ONLY (-22) The image is not open for writing.
+ * @retval AARUF_ERROR_INCORRECT_MEDIA_TYPE (-12) The image is a tape.
+ * @retval AARUF_ERROR_SECTOR_OUT_OF_BOUNDS (-5) Sectors written would move or be lost, or the deduplication table is
+ *         multi-level and would change size.
+ * @retval AARUF_ERROR_INVALID_FLOPPY_MAPPING (-40) The floppy address mappings set need more user sectors.
+ * @retval AARUF_ERROR_NOT_ENOUGH_MEMORY (-9) Out of memory.
+ *
+ * @warning The deduplication table is only written to the image file during aaruf_close().
+ */
+AARU_EXPORT int32_t AARU_CALL aaruf_set_user_sectors(void *context, const uint64_t sectors)
+{
+    TRACE("Entering aaruf_set_user_sectors(%p, %" PRIu64 ")", context, sectors);
+
+    aaruformat_context *ctx = NULL;
+    int32_t             res = sectors_settable(context, &ctx);
+
+    if(res != AARUF_STATUS_OK)
+    {
+        TRACE("Exiting aaruf_set_user_sectors() = %d", res);
+        return res;
+    }
+
+    const uint64_t current  = ctx->no_user_data_ddt ? 0 : ctx->image_info.Sectors;
+    const uint64_t overflow = ctx->no_user_data_ddt ? 0 : ctx->user_data_ddt_header.overflow;
+
+    if(sectors == current && !ctx->no_user_data_ddt)
+    {
+        TRACE("Exiting aaruf_set_user_sectors() = AARUF_STATUS_OK");
+        return AARUF_STATUS_OK;
+    }
+
+    if(!track_layout_nothing_written(ctx) && (sectors < current || overflow_in_use(ctx)))
+    {
+        FATAL("Sectors already written would move or be lost");
+        TRACE("Exiting aaruf_set_user_sectors() = AARUF_ERROR_SECTOR_OUT_OF_BOUNDS");
+        return AARUF_ERROR_SECTOR_OUT_OF_BOUNDS;
+    }
+
+    uint64_t mapped_user     = 0;
+    uint64_t mapped_overflow = 0;
+    track_layout_mapped_ends(ctx, &mapped_user, &mapped_overflow);
+
+    if(sectors < mapped_user)
+    {
+        FATAL("The floppy address mappings need more user sectors");
+        TRACE("Exiting aaruf_set_user_sectors() = AARUF_ERROR_INVALID_FLOPPY_MAPPING");
+        return AARUF_ERROR_INVALID_FLOPPY_MAPPING;
+    }
+
+    res = resize_sectors(ctx, sectors, overflow);
+
+    TRACE("Exiting aaruf_set_user_sectors() = %d", res);
+    return res;
+}
+
+/**
+ * @brief Sets the number of overflow sectors of an image open for writing, as aaruf_create() takes it.
+ *
+ * The overflow area follows the user sectors: floppy address mappings may place sectors there, and sectors of floppy
+ * tracks no mapping covers take loose addresses in it. Like aaruf_set_user_sectors(), it is for images whose sectors
+ * are only known after they are created, and gives an image without sectors a single-level deduplication table.
+ *
+ * Before any sector is written it can be set to any number that holds the floppy address mappings already set. Once
+ * sectors are written, the same number changes nothing, a bigger one grows the area keeping what it holds, and a
+ * smaller one is refused. A multi-level deduplication table cannot change its size.
+ *
+ * @param context Pointer to the aaruformat context (must be a valid, write-enabled image context).
+ * @param sectors Number of overflow sectors.
+ *
+ * @return Returns one of the following status codes:
+ * @retval AARUF_STATUS_OK (0) The number is set, or already was.
+ * @retval AARUF_ERROR_NOT_AARUFORMAT (-1) The context is NULL or not an AaruFormat context.
+ * @retval AARUF_READ_ONLY (-22) The image is not open for writing.
+ * @retval AARUF_ERROR_INCORRECT_MEDIA_TYPE (-12) The image is a tape.
+ * @retval AARUF_ERROR_SECTOR_OUT_OF_BOUNDS (-5) Sectors written would be lost, or the deduplication table is
+ *         multi-level and would change size.
+ * @retval AARUF_ERROR_INVALID_FLOPPY_MAPPING (-40) The floppy address mappings set need more overflow sectors.
+ * @retval AARUF_ERROR_NOT_ENOUGH_MEMORY (-9) Out of memory.
+ *
+ * @warning The deduplication table is only written to the image file during aaruf_close().
+ */
+AARU_EXPORT int32_t AARU_CALL aaruf_set_overflow_sectors(void *context, const uint32_t sectors)
+{
+    TRACE("Entering aaruf_set_overflow_sectors(%p, %u)", context, sectors);
+
+    aaruformat_context *ctx = NULL;
+    int32_t             res = sectors_settable(context, &ctx);
+
+    if(res != AARUF_STATUS_OK)
+    {
+        TRACE("Exiting aaruf_set_overflow_sectors() = %d", res);
+        return res;
+    }
+
+    const uint64_t user    = ctx->no_user_data_ddt ? 0 : ctx->image_info.Sectors;
+    const uint64_t current = ctx->no_user_data_ddt ? 0 : ctx->user_data_ddt_header.overflow;
+
+    if(sectors == current && !ctx->no_user_data_ddt)
+    {
+        TRACE("Exiting aaruf_set_overflow_sectors() = AARUF_STATUS_OK");
+        return AARUF_STATUS_OK;
+    }
+
+    if(!track_layout_nothing_written(ctx) && sectors < current)
+    {
+        FATAL("Overflow sectors already written would be lost");
+        TRACE("Exiting aaruf_set_overflow_sectors() = AARUF_ERROR_SECTOR_OUT_OF_BOUNDS");
+        return AARUF_ERROR_SECTOR_OUT_OF_BOUNDS;
+    }
+
+    uint64_t mapped_user     = 0;
+    uint64_t mapped_overflow = 0;
+    track_layout_mapped_ends(ctx, &mapped_user, &mapped_overflow);
+
+    // Loose addresses already given to floppy tracks must stay too
+    const uint64_t taken = ctx->floppy_next_loose > mapped_overflow ? ctx->floppy_next_loose : mapped_overflow;
+
+    if(sectors < taken)
+    {
+        FATAL("The floppy address mappings or tracks need more overflow sectors");
+        TRACE("Exiting aaruf_set_overflow_sectors() = AARUF_ERROR_INVALID_FLOPPY_MAPPING");
+        return AARUF_ERROR_INVALID_FLOPPY_MAPPING;
+    }
+
+    res = resize_sectors(ctx, user, sectors);
+
+    TRACE("Exiting aaruf_set_overflow_sectors() = %d", res);
+    return res;
+}
+
+/**
+ * @brief Sets the sector size of an image open for writing, as aaruf_create() takes it.
+ *
+ * The size of the sectors whose size nothing else gives: floppy address mappings give their sectors one, and sectors
+ * written have their own. It can be set to any size before any sector is written; once sectors are written, the same
+ * size changes nothing and another one is refused.
+ *
+ * @param context Pointer to the aaruformat context (must be a valid, write-enabled image context).
+ * @param sector_size Size of the sectors, in bytes, not 0.
+ *
+ * @return Returns one of the following status codes:
+ * @retval AARUF_STATUS_OK (0) The size is set, or already was.
+ * @retval AARUF_ERROR_NOT_AARUFORMAT (-1) The context is NULL or not an AaruFormat context.
+ * @retval AARUF_READ_ONLY (-22) The image is not open for writing.
+ * @retval AARUF_ERROR_INCORRECT_MEDIA_TYPE (-12) The image is a tape.
+ * @retval AARUF_ERROR_INCORRECT_DATA_SIZE (-26) The size is 0, or another than the one of the sectors written.
+ */
+AARU_EXPORT int32_t AARU_CALL aaruf_set_sector_size(void *context, const uint32_t sector_size)
+{
+    TRACE("Entering aaruf_set_sector_size(%p, %u)", context, sector_size);
+
+    aaruformat_context *ctx = NULL;
+    const int32_t       res = sectors_settable(context, &ctx);
+
+    if(res != AARUF_STATUS_OK)
+    {
+        TRACE("Exiting aaruf_set_sector_size() = %d", res);
+        return res;
+    }
+
+    if(sector_size == ctx->image_info.SectorSize)
+    {
+        TRACE("Exiting aaruf_set_sector_size() = AARUF_STATUS_OK");
+        return AARUF_STATUS_OK;
+    }
+
+    if(sector_size == 0 || !track_layout_nothing_written(ctx))
+    {
+        FATAL("The sector size cannot be 0, nor change once sectors have been written");
+        TRACE("Exiting aaruf_set_sector_size() = AARUF_ERROR_INCORRECT_DATA_SIZE");
+        return AARUF_ERROR_INCORRECT_DATA_SIZE;
+    }
+
+    ctx->image_info.SectorSize = sector_size;
+
+    TRACE("Exiting aaruf_set_sector_size() = AARUF_STATUS_OK");
     return AARUF_STATUS_OK;
 }
 

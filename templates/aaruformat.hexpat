@@ -632,6 +632,28 @@ enum MediaType : u32
     MetaFloppy_Mod_I = 820,
     HF12 = 823,
     HF24 = 824,
+    THOMSON_35_SS_DD   = 825,
+    THOMSON_525_SS_DD  = 826,
+    THOMSON_525_SS_SD  = 827,
+    TRDOS_525_DS_DD    = 828,
+    TRDOS_35_DS_DD     = 829,
+    TRS80_525_SS_SD_35 = 830,
+    TRS80_525_SS_SD_40 = 831,
+    TRS80_525_SS_DD    = 832,
+    TRS80_525_DS_DD    = 833,
+    HP_35_SS_DD        = 834,
+    HP_35_DS_DD        = 835,
+    KAYPRO_525_SS_DD   = 836,
+    OSBORNE_525_SS_SD  = 837,
+    OSBORNE_525_SS_DD  = 838,
+    KAYPRO_525_DS_DD   = 839,
+    ADAM_525_SS_DD     = 840,
+    ADAM_525_DS_DD     = 841,
+    EMU_525_SS_SD      = 842,
+    EMU_525_DS_SD      = 843,
+    EMU_35_DS_SD       = 844,
+    ARBURG_DATA        = 845,
+    ARBURG_SYSTEM      = 846,
 
     AtariLynxCard        = 821,
     AtariJaguarCartridge = 822
@@ -737,8 +759,9 @@ enum DataType : u16
     DvdSectorEdc                     = 85,
     DvdSectorEccPi                   = 86,
     DvdEccBlockPo                    = 87,
-    FluxData                         = 88,
-    BitstreamData                    = 89,
+    DvdPfi2ndLayer                   = 88,
+    FluxData                         = 89,
+    BitstreamData                    = 90,
     FloppyWriteProtect               = 91,
     WiiUDiscKey                      = 92,
     Ps3DiscKey                       = 93,
@@ -788,16 +811,30 @@ enum BlockType : u32
     SnapshotBlock                = 0x50414E53,
     ParentBlock                  = 0x50524E54,
     DumpHardwareBlock            = 0x2A504D44,
+    DumpHardwareTracksBlock      = 0x54504D44,
     TapePartitionBlock           = 0x54425054,
     TapeFileBlock                = 0x454C4654,
     TwinSectorTable              = 0x42545754,
+    TrackLayoutBlock             = 0x594C4B54,
     CompactDiscIndexesBlock      = 0x58494443,
     FluxDataBlock                = 0x58554C46,
     DataStreamPayloadBlock       = 0x4C505344,
     BitstreamDataBlock           = 0x53544942,
-    TrackLayoutBlock             = 0x594C4B54,
     JsonMetadataBlock            = 0x444D534A,
     ErasureCodingMapBlock        = 0x424D4345
+};
+
+enum FloppyDriveType : u8
+{
+    Unknown          = 0,
+    TwoInch          = 1,
+    TwoAndHalfInch   = 2,
+    ThreeInch        = 3,
+    ThreeAndQuarter  = 4,
+    ThreeAndHalf     = 5,
+    FourInch         = 6,
+    FiveAndQuarter   = 7,
+    EightInch        = 8
 };
 
 enum TrackType : u8
@@ -826,7 +863,8 @@ bitfield FeaturesCompatibleRo
 {
     erasureCoding : 1;
     twinSectors   : 1;
-    reserved      : 62;
+    trackLayout   : 1;
+    reserved      : 61;
 };
 
 struct AaruHeader
@@ -1112,6 +1150,32 @@ struct DumpHardwareHeader
     DumpHardwareEntry dumpHardware[entries];
 };
 
+struct DumpTrackExtent
+{
+    u32 startHead;
+    u32 endHead;
+    u16 startCylinder;
+    u16 endCylinder;
+    u8  startSubtrack;
+    u8  endSubtrack;
+};
+
+struct DumpHardwareTracksEntry
+{
+    FloppyDriveType driveType;
+    u32             extentCount;
+    DumpTrackExtent extents[extentCount];
+};
+
+struct DumpHardwareTracksHeader
+{
+    BlockType               identifier;
+    u16                     entries;
+    type::Size<u32>         length;
+    type::Hex<u64>          crc64;
+    DumpHardwareTracksEntry dumpHardwareTracks[entries];
+};
+
 struct ChecksumEntry
 {
     ChecksumAlgorithm type;
@@ -1252,6 +1316,206 @@ struct TwinSectorTable
         u8 payload[cmpLength];
 };
 
+enum FloppyEncoding : u16
+{
+    Unknown      = 0,
+    Fm           = 1,
+    Mfm          = 2,
+    AmigaMfm     = 3,
+    M2fmIntel    = 4,
+    M2fmDec      = 5,
+    AppleGcr53   = 6,
+    AppleGcr62   = 7,
+    SonyGcr      = 8,
+    CommodoreGcr = 9,
+    VictorGcr    = 10,
+    BrotherGcr   = 11,
+    EmuFm        = 12,
+    ArburgSys    = 13,
+    ArburgData   = 14,
+    Mixed        = 15
+};
+
+enum FloppyMappingRegion : u8
+{
+    User     = 0,
+    Overflow = 1
+};
+
+enum FloppyTrackOrder : u8
+{
+    Interleaved     = 0,
+    SidesSequential = 1,
+    SidesSerpentine = 2
+};
+
+// Positions 0xFFFF of a sector skew table are holes: sector IDs the format does not have
+bitfield FloppyMappingFlags
+{
+    anyIdCylinder     : 1;
+    anyIdHead         : 1;
+    doubleStep        : 1;
+    pieces            : 1;
+    stream            : 1;
+    idCylinderFromOne : 1;
+    idCylinderIsTrack : 1;
+    noIdFields        : 1;
+    reserved          : 8;
+};
+
+enum FloppyPieceKind : u8
+{
+    Sector = 0,
+    Alias  = 1
+};
+
+bitfield FloppyTrackFlags
+{
+    complete     : 1;
+    unformatted  : 1;
+    mapped       : 1;
+    longTrack    : 1;
+    logicalOrder : 1;
+    hardSectored : 1;
+    reserved     : 10;
+};
+
+bitfield FloppySectorFlags
+{
+    deletedMark    : 1;
+    idCrcError     : 1;
+    dataCrcError   : 1;
+    noDataField    : 1;
+    noIdField      : 1;
+    weak           : 1;
+    idMismatch     : 1;
+    noSizeCode     : 1;
+    dataWrapsIndex : 1;
+    reserved       : 7;
+};
+
+struct TrackLayoutMapping
+{
+    u64                 firstLba;
+    type::Size<u32>     sectorSize;
+    u16                 firstCylinder;
+    u16                 lastCylinder;
+    u8                  firstHead;
+    u8                  lastHead;
+    u16                 sectorsPerTrack;
+    u16                 firstSectorId;
+    FloppyMappingRegion region;
+    FloppyTrackOrder    order;
+    u8                  sizeCode;
+    u8                  skewTable;
+    FloppyMappingFlags  flags;
+    u16                 streamBytes;
+    u16                 reserved1;
+};
+
+struct TrackLayoutSkewTable
+{
+    u16 entries;
+    u16 reserved0;
+    u32 reserved1;
+    u16 positions[(entries + 3) & ~3];
+};
+
+struct TrackLayoutPiece
+{
+    FloppyPieceKind kind;
+    u8              head;
+    type::Hex<u16>  sectorId;
+    u8              sizeCode;
+    u8              skip;
+    u16             firstPosition;
+    u16             count;
+    u16             source;
+};
+
+struct TrackLayoutPieceTable
+{
+    u16              entries;
+    u16              reserved0;
+    u32              reserved1;
+    TrackLayoutPiece pieces[(entries + 1) & ~1];
+};
+
+struct TrackLayoutFiller
+{
+    u64 sector;
+    u64 filler;
+};
+
+struct TrackLayoutFillerTable
+{
+    u32               entries;
+    u32               reserved;
+    TrackLayoutFiller fillers[entries];
+};
+
+struct TrackLayoutTrack
+{
+    u64              firstSector;
+    u32              head;
+    u16              track;
+    u8               subtrack;
+    u8               reserved0;
+    FloppyEncoding   encoding;
+    FloppyTrackFlags flags;
+    u16              sectorCount;
+    u16              dataRateKbps;
+    u16              rpm;
+    u16              reserved1;
+    u32              reserved2;
+};
+
+struct TrackLayoutSector
+{
+    u64               ddtIndex;
+    u32               bitOffset;
+    u32               dataBitOffset;
+    u16               idCylinder;
+    type::Hex<u16>    idSector;
+    u16               twinIndex;
+    FloppySectorFlags flags;
+    u8                idHead;
+    u8                idSizeCode;
+    type::Hex<u8>     idFormat;
+    u8                reserved0;
+    FloppyEncoding    encoding;
+    u16               dataOnMedium;
+};
+
+struct TrackLayoutBlock
+{
+    BlockType       identifier;
+    CompressionType compression;
+    u8              mappings;
+    u8              skewTables;
+    u32             tracks;
+    u8              pieceTables;
+    u8              fillerTables;
+    u16             reserved3;
+    u64             sectors;
+    type::Size<u64> cmpLength;
+    type::Size<u64> length;
+    type::Hex<u64>  cmpCrc64;
+    type::Hex<u64>  crc64;
+
+    if(compression == CompressionType::None)
+    {
+        TrackLayoutMapping trackMappings[mappings];
+        TrackLayoutTrack   trackEntries[tracks];
+        TrackLayoutSector  sectorEntries[sectors];
+        TrackLayoutSkewTable skewTableEntries[skewTables];
+        TrackLayoutPieceTable pieceTableEntries[pieceTables];
+        TrackLayoutFillerTable fillerTableEntries[fillerTables];
+    }
+    else
+        u8 payload[cmpLength];
+};
+
 struct CompactDiscIndexEntry
 {
     u16 track;
@@ -1292,6 +1556,41 @@ struct FluxDataBlock
 {
     FluxHeader  header;
     FluxEntry   entries[header.entries];
+};
+
+struct BitstreamEntry
+{
+    u32 head;
+    u16 track;
+    u8  subtrack;
+    u8  construction;
+    u16 encoding;
+    u16 flags;
+    u32 bitLength;
+    u64 nominalCellTime;
+    u32 writeSplice;
+    u16 indexCount;
+    u16 agreement;
+    u32 cellRunCount;
+    u32 sourceCount;
+    u32 provenance;
+    u64 payloadOffset;
+};
+
+struct BitstreamHeader
+{
+    BlockType identifier;
+    u32       entries;
+    u8        blockAlignmentShift;
+    u32       provenanceLength;
+    u64       crc64;
+};
+
+struct BitstreamDataBlock
+{
+    BitstreamHeader header;
+    BitstreamEntry  entries[header.entries];
+    char            provenance[header.provenanceLength];
 };
 
 struct DataStreamPayloadHeader
@@ -1391,14 +1690,17 @@ struct IndexEntry
         (BlockType::JsonMetadataBlock):            JsonMetadataBlock       *metadata            : u64 [[inline]];
         (BlockType::ChecksumBlock):                ChecksumHeader          *checksums           : u64 [[inline]];
         (BlockType::DumpHardwareBlock):            DumpHardwareHeader      *dumpHardware        : u64 [[inline]];
+        (BlockType::DumpHardwareTracksBlock):      DumpHardwareTracksHeader *dumpHardwareTracks : u64 [[inline]];
         (BlockType::TapeFileBlock):                TapeFileHeader          *tapeFiles           : u64 [[inline]];
         (BlockType::TapePartitionBlock):           TapePartitionHeader     *tapePartitions      : u64 [[inline]];
         (BlockType::DataPositionMeasurementBlock): DpmHeader               *dpm                 : u64 [[inline]];
         (BlockType::CompactDiscIndexesBlock):      CompactDiscIndexesBlock *compactDiscIndexes  : u64 [[inline]];
         (BlockType::Index3):                       Index                   *index               : u64 [[inline]];
         (BlockType::FluxDataBlock):                FluxDataBlock           *fluxData            : u64 [[inline]];
+        (BlockType::BitstreamDataBlock):           BitstreamDataBlock      *bitstreamData       : u64 [[inline]];
         (BlockType::DataStreamPayloadBlock):       DataStreamPayloadBlock  *dataStreamPayload   : u64 [[inline]];
         (BlockType::TwinSectorTable):              TwinSectorTable         *twinSectors         : u64 [[inline]];
+        (BlockType::TrackLayoutBlock):             TrackLayoutBlock        *trackLayout         : u64 [[inline]];
         (_):                                       BlockType               *offset              : u64 [[inline]];
     }
 };

@@ -102,6 +102,10 @@ include::blocks/dumphw.adoc[]
 
 <<<
 
+include::blocks/dumphw_tracks.adoc[]
+
+<<<
+
 include::blocks/tape_file.adoc[]
 
 <<<

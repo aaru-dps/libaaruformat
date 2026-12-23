@@ -558,9 +558,13 @@ AARU_EXPORT void *AARU_CALL aaruf_open(const char *filepath, const bool resume_m
     bool       found_user_data_ddt   = false;
     bool       user_data_ddt_indexed = false;
     bool       has_flux_block        = false;
+    bool       has_bitstream_block   = false;
     bool       has_twin_table     = false;
     IndexEntry twin_table_entry;
     memset(&twin_table_entry, 0, sizeof(IndexEntry));
+    bool       has_track_layout = false;
+    IndexEntry track_layout_entry;
+    memset(&track_layout_entry, 0, sizeof(IndexEntry));
     ctx->image_info.ImageSize = 0;
     for(i = 0; i < utarray_len(index_entries); i++)
     {
@@ -674,6 +678,10 @@ AARU_EXPORT void *AARU_CALL aaruf_open(const char *filepath, const bool resume_m
                 process_dumphw_block(ctx, entry);
 
                 break;
+            case DumpHardwareTracksBlock:
+                process_dumphw_tracks_block(ctx, entry);
+
+                break;
             case ChecksumBlock:
                 process_checksum_block(ctx, entry);
 
@@ -691,6 +699,16 @@ AARU_EXPORT void *AARU_CALL aaruf_open(const char *filepath, const bool resume_m
                 twin_table_entry = *entry;
                 has_twin_table   = true;
 
+                break;
+            case TrackLayoutBlock:
+                // Checks its addresses against the DDT geometry, so it is processed after every other block
+                track_layout_entry = *entry;
+                has_track_layout   = true;
+
+                break;
+            case BitstreamDataBlock:
+                // Read on demand, as flux data is
+                has_bitstream_block = true;
                 break;
             case FluxDataBlock:
                 // Store the FluxDataBlock offset for lazy loading
@@ -721,9 +739,9 @@ AARU_EXPORT void *AARU_CALL aaruf_open(const char *filepath, const bool resume_m
             return NULL;
         }
 
-        if(!has_flux_block)
+        if(!has_flux_block && !has_bitstream_block)
         {
-            FATAL("Could not find user data deduplication table or flux data, aborting...");
+            FATAL("Could not find user data deduplication table, flux data or bitstreams, aborting...");
             cleanup_open_failure(ctx);
             aaruf_set_open_error(AARUF_ERROR_CANNOT_READ_INDEX);
 
@@ -731,8 +749,8 @@ AARU_EXPORT void *AARU_CALL aaruf_open(const char *filepath, const bool resume_m
             return NULL;
         }
 
-        // The flux captures are all this image has, so they must be readable
-        if(flux_ensure_entries_loaded(ctx) != AARUF_STATUS_OK)
+        // The flux captures and bitstreams are all this image has, so they must be readable
+        if(has_flux_block && flux_ensure_entries_loaded(ctx) != AARUF_STATUS_OK)
         {
             FATAL("No user data deduplication table and the flux data block cannot be read, aborting...");
             cleanup_open_failure(ctx);
@@ -742,7 +760,17 @@ AARU_EXPORT void *AARU_CALL aaruf_open(const char *filepath, const bool resume_m
             return NULL;
         }
 
-        TRACE("No user data DDT found but flux data present, opening as flux-only image");
+        if(has_bitstream_block && bitstream_ensure_loaded(ctx) != AARUF_STATUS_OK)
+        {
+            FATAL("No user data deduplication table and the bitstream data block cannot be read, aborting...");
+            cleanup_open_failure(ctx);
+            aaruf_set_open_error(AARUF_ERROR_BITSTREAM_NOT_FOUND);
+
+            TRACE("Exiting aaruf_open() = NULL");
+            return NULL;
+        }
+
+        TRACE("No user data DDT found but flux data or bitstreams present, opening as an image without sectors");
         ctx->no_user_data_ddt = true;
         /* image_info.Sectors stays 0; biggestSectorSize stays 0; sector APIs will reject.
          * The alignment is kept in the (otherwise unused) DDT header too, as aaruf_create() does. */
@@ -760,6 +788,25 @@ AARU_EXPORT void *AARU_CALL aaruf_open(const char *filepath, const bool resume_m
     ctx->image_info.MetadataMediaType    = aaruf_get_xml_mediatype(ctx->header.mediaType);
 
     if(has_twin_table && !ctx->no_user_data_ddt) process_twin_sector_table(ctx, &twin_table_entry);
+
+    if(has_track_layout && !ctx->no_user_data_ddt) process_track_layout(ctx, &track_layout_entry);
+
+    // The dump hardware tracks block describes the dump hardware entries one by one, so it is only kept while its
+    // entries match them. Checked here as the index may list both blocks in any order.
+    if(ctx->dumphw_tracks_block != NULL)
+    {
+        DumpHardwareTracksHeader dumphw_tracks_header;
+        memcpy(&dumphw_tracks_header, ctx->dumphw_tracks_block, sizeof(DumpHardwareTracksHeader));
+
+        if(dumphw_tracks_header.entries != dumphw_entry_count(ctx))
+        {
+            TRACE("Dump hardware tracks block has %u entries but the dump hardware block has %u, ignoring it",
+                  dumphw_tracks_header.entries, dumphw_entry_count(ctx));
+            free(ctx->dumphw_tracks_block);
+            ctx->dumphw_tracks_block        = NULL;
+            ctx->dumphw_tracks_block_length = 0;
+        }
+    }
 
     if(ctx->geometry_block.identifier != GeometryBlock && ctx->image_info.MetadataMediaType == BlockMedia)
     {

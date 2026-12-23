@@ -201,6 +201,31 @@ typedef struct TwinSectorGroupEntry
     UT_hash_handle hh;            ///< uthash linkage.
 } TwinSectorGroupEntry;
 
+/** \struct TrackLayoutTrackEntry
+ *  \brief uthash entry holding one physical floppy track of the track layout in memory.
+ */
+typedef struct TrackLayoutTrackEntry
+{
+    uint64_t           key;            ///< Hash key: head << 24 | track << 8 | subtrack.
+    FloppyTrackInfo    info;           ///< Track as the API returns it (sectorCount kept up to date).
+    TrackLayoutSector *sectors;        ///< Sectors in physical order.
+    uint32_t           capacity;       ///< Allocated entries in sectors.
+    uint64_t          *loose;          ///< Loose overflow addresses this track owns, reused when it is rewritten.
+    uint32_t           loose_count;    ///< Entries used in loose.
+    uint32_t           loose_capacity; ///< Allocated entries in loose.
+    UT_hash_handle     hh;             ///< uthash linkage.
+} TrackLayoutTrackEntry;
+
+/** \struct TrackLayoutFillerEntry
+ *  \brief uthash entry linking a floppy sector a piece table places to the loose address holding its filler.
+ */
+typedef struct TrackLayoutFillerEntry
+{
+    uint64_t       sector;  ///< Internal DDT index of the sector's record (hash key).
+    uint64_t       filler;  ///< Internal DDT index of the loose overflow address holding the filler.
+    UT_hash_handle hh;      ///< uthash linkage.
+} TrackLayoutFillerEntry;
+
 /** \struct SecondaryDdtEntry
  *  \brief uthash entry holding one secondary DDT table in memory while writing a multi-level DDT image.
  *
@@ -294,6 +319,8 @@ typedef struct aaruformat_context
     uint8_t                            *json_block;           ///< JSON metadata block payload (UTF-8).
     uint8_t                            *dpm_block;            ///< Data Position Measurement block, header included.
     size_t                              dpm_block_length;     ///< Length of dpm_block in bytes, 0 if not present.
+    uint8_t *dumphw_tracks_block;         ///< Dump hardware tracks block (DMPT), header included, or NULL.
+    size_t   dumphw_tracks_block_length;  ///< Length of dumphw_tracks_block in bytes, 0 if not present.
     uint64_t dpm_damaged_offset;  ///< Offset of a DPM block that failed to load, to recover it with erasure coding, or 0.
     uint8_t                            *creator;              ///< Who (person) created the image?
     uint8_t                            *media_title;          ///< Title of the media represented by the image
@@ -397,6 +424,13 @@ typedef struct aaruformat_context
     uint16_t             flux_entries_on_disk;  ///< Leading items of flux_entries whose payload is already in the image.
     FluxCaptureMapEntry *flux_map;          ///< Hash map for flux capture lookup by head/track/subtrack/capture index.
 
+    /* Bitstream data structures */
+    BitstreamHeader bitstream_header;       ///< Bitstream data block header, as read from the image (if present).
+    BitstreamEntry *bitstream_entries;      ///< Entries read from the image (bitstream_header.entries elements).
+    char           *bitstream_provenance;   ///< Provenance strings read from the image (provenanceLength bytes).
+    bool            bitstreams_loaded;      ///< True once the bitstream block has been looked for and read.
+    UT_array       *bitstream_records;      ///< Bitstreams written in this session (write path).
+
     /* Dirty flags (controls write behavior in close.c) */
     bool dirty_secondary_ddt;                  ///< True if secondary DDT tables should be written during close
     bool dirty_primary_ddt;                    ///< True if primary DDT table should be written during close
@@ -420,10 +454,12 @@ typedef struct aaruformat_context
     bool dirty_geometry_block;                 ///< True if geometry block should be written during close
     bool dirty_metadata_block;                 ///< True if metadata block should be written during close
     bool dirty_dumphw_block;                   ///< True if dump hardware block should be written during close
+    bool dirty_dumphw_tracks_block;            ///< True if dump hardware tracks block should be written or removed
     bool dirty_cicm_block;                     ///< True if CICM metadata block should be written during close
     bool dirty_json_block;                     ///< True if JSON metadata block should be written during close
     bool dirty_dpm_block;                      ///< True if DPM block should be written or removed during close
     bool dirty_flux_block;                     ///< True if flux block should be written during close
+    bool dirty_bitstream_block;                ///< True if bitstream block should be written during close
     bool dirty_index_block;                    ///< True if index block should be written during close
 
     // PS3 encryption support (lazy-initialized on first use)
@@ -513,6 +549,20 @@ typedef struct aaruformat_context
     bool                  twin_read_negative;    ///< Negative flag of the sector being read as a twin.
     uint64_t              twin_read_address;     ///< Address of the sector being read as a twin.
     uint64_t              twin_read_entry;       ///< User-data pointer (with status) of the twin being read.
+
+    /* Floppy track layout */
+    TrackLayoutTrackEntry *track_layout;           ///< uthash of floppy tracks keyed by head/track/subtrack; NULL if none.
+    TrackLayoutMapping    *floppy_mappings;        ///< Address mappings; NULL if none.
+    uint8_t                floppy_mapping_count;   ///< Entries in floppy_mappings.
+    uint64_t               floppy_mapped_overflow; ///< Overflow addresses the mappings reserve (loose ones come after).
+    uint64_t               floppy_next_loose;      ///< Next loose overflow address to hand out.
+    uint16_t              *floppy_skew_tables[255]; ///< Sector skew tables 1..255 (index - 1); NULL if not set.
+    uint16_t               floppy_skew_entries[255]; ///< Entries of each sector skew table.
+    TrackLayoutPiece      *floppy_piece_tables[255]; ///< Piece tables 1..255 (index - 1); NULL if not set.
+    uint16_t               floppy_piece_entries[255]; ///< Entries of each piece table.
+    TrackLayoutFillerEntry *floppy_fillers;           ///< uthash of the fillers of skipping sectors; NULL if none.
+    bool                   dirty_track_layout;     ///< True if the track layout block must be written on close.
+    bool                   track_layout_writing;   ///< True while the track layout writes sectors (no records to add).
 } aaruformat_context;
 
 #ifndef AARUFORMAT_CONTEXT_DECLARED

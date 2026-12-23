@@ -53,10 +53,10 @@ elseif(DEFINED CMAKE_TOOLCHAIN_FILE AND CMAKE_TOOLCHAIN_FILE MATCHES "vcpkg")
   message(STATUS "vcpkg toolchain already set: ${CMAKE_TOOLCHAIN_FILE}")
 endif()
 
-project(libaaruformat VERSION 1.0.0 LANGUAGES C)
+project(libaaruformat VERSION 1.1.0 LANGUAGES C)
 
 # Full version, with the pre-release part, for the pkg-config file
-set(AARU_VERSION_STRING "1.0.0")
+set(AARU_VERSION_STRING "1.1.0-alpha.1")
 
 # Option to enable TRACE/FATAL debug logging (disabled by default)
 option(AARU_ENABLE_LOGGING "Enable TRACE/FATAL debug logging" OFF)
@@ -304,6 +304,7 @@ add_library(aaruformat
             include/aaruformat/structs/tape.h
             src/blocks/tape.c
             src/blocks/flux.c
+            src/blocks/bitstream.c
             src/lib/aes128.c
             src/lib/aes128.h
             src/lib/utf8_path.c
@@ -330,7 +331,9 @@ add_library(aaruformat
             include/aaruformat/structs/erasure.h
             src/twin.c
             include/aaruformat/structs/twin.h
-            src/floppy_tags.c)
+            src/floppy_tags.c
+            include/aaruformat/structs/track_layout.h
+            src/track_layout.c)
 
 # Set up include directories for the target
 target_include_directories(aaruformat
@@ -467,7 +470,7 @@ find_package(Doxygen)
 if(DOXYGEN_FOUND)
   # Set Doxygen configuration variables
   set(DOXYGEN_OUTPUT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/docs")
-  set(PROJECT_VERSION "1.0")
+  set(PROJECT_VERSION "1.1")
 
   # Configure the Doxyfile
   configure_file(${CMAKE_CURRENT_SOURCE_DIR}/Doxyfile.in

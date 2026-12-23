@@ -122,6 +122,56 @@ typedef struct DumpHardwareEntry
     uint32_t extents;                        ///< Number of DumpExtent records following the strings (0 = none).
 } DumpHardwareEntry;
 
+/** \struct DumpHardwareTracksHeader
+ *  \brief Header of the Dump Hardware Tracks block (identifier = BlockType::DumpHardwareTracksBlock, "DMPT").
+ *
+ *  Companion of the Dump Hardware block for images whose contents are physical tracks (flux captures,
+ *  bitstreams) rather than, or besides, logical sectors. It says, for each dump hardware entry, the type of floppy
+ *  drive it is (\ref FloppyDriveType, which floppy drives cannot report themselves) and which physical tracks it
+ *  read, in cylinder x head x subtrack ranges, as \ref DumpExtent does for sectors. The Dump Hardware block itself
+ *  is unchanged, so readers that do not know this block skip it and still read the dump hardware.
+ *
+ *  Binary layout (little-endian, packed):
+ *
+ *    DumpHardwareTracksHeader (sizeof = 18 bytes)
+ *      identifier  (4)  -> BlockType::DumpHardwareTracksBlock
+ *      entries     (2)  -> number of entries, must equal the entries of the Dump Hardware block
+ *      length      (4)  -> total bytes of payload that follow this header
+ *      crc64       (8)  -> CRC64-ECMA of the payload bytes
+ *
+ *    Repeated for i in [0, entries), entry i describing entry i of the Dump Hardware block:
+ *      driveType   (1)  -> \ref FloppyDriveType of the drive, FloppyDriveTypeUnknown if it is not one or not known
+ *      extentCount (4)  -> number of DumpTrackExtent that follow (0 allowed)
+ *      DumpTrackExtent[extentCount] (14 bytes each)
+ *
+ *  The block is only valid while its entries equal the entries of the Dump Hardware block; the library does not
+ *  write it on close otherwise.
+ */
+typedef struct DumpHardwareTracksHeader
+{
+    uint32_t identifier;  ///< Block identifier, must be BlockType::DumpHardwareTracksBlock.
+    uint16_t entries;     ///< Number of entries, one per entry of the Dump Hardware block, in the same order.
+    uint32_t length;      ///< Total payload bytes after this header (drive types, extent counts and extents).
+    uint64_t crc64;       ///< CRC64-ECMA of the payload.
+} DumpHardwareTracksHeader;
+
+/** \struct DumpTrackExtent
+ *  \brief Inclusive range of physical tracks read by one dump hardware environment.
+ *
+ *  Covers every track whose head is in [startHead, endHead], cylinder in [startCylinder, endCylinder] and subtrack
+ *  in [startSubtrack, endSubtrack]. The widths match the key of flux captures and bitstreams (head, track,
+ *  subtrack).
+ */
+typedef struct DumpTrackExtent
+{
+    uint32_t startHead;      ///< First head (inclusive).
+    uint32_t endHead;        ///< Last head (inclusive).
+    uint16_t startCylinder;  ///< First cylinder (inclusive).
+    uint16_t endCylinder;    ///< Last cylinder (inclusive).
+    uint8_t  startSubtrack;  ///< First subtrack (inclusive).
+    uint8_t  endSubtrack;    ///< Last subtrack (inclusive).
+} DumpTrackExtent;
+
 #pragma pack(pop)
 
 #endif  // LIBAARUFORMAT_DUMP_H

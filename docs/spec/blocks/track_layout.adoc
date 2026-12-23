@@ -1,96 +1,369 @@
 === 📊 Track Layout Block (`TKLY`)
 
-The `TKLY` block defines the mapping between physical tracks and logical sectors, as referenced by the deduplication table.
+The user data deduplication table addresses sectors linearly.
+A floppy disk is addressed instead by physical track, head and, on some drives, a fraction of a track (subtrack), and each track holds whatever sector IDs were formatted on it: any number of sectors, numbered in any way, of mixed sizes, missing, repeated, with deleted data marks or CRC errors.
 
-Magnetic media such as floppies and hard disks may exhibit complex physical layouts that do not cleanly translate to logical block addresses.
-This block enables accurate sector location resolution by maintaining explicit layout information.
+The track layout block records, for every track, its sectors in physical order: the ID field as recorded, their flags, and where their data is in the user data deduplication table.
+A small table of address mappings gives most sectors fixed addresses, so standard formats are still read sector by sector, by address, by any reader.
 
-Each `TKLY` block corresponds to a unique combination of (sub)track and head, and is followed by a series of sector mapping entries.
-If known, sectors should be listed in physical order to preserve potential interleaving.
-Sector numbers may be duplicated.
+There is at most one track layout block per image, indexed with block type `TKLY` and data type `UserData`.
+It is written when the image is closed.
 
-NOTE: This block must not be used for optical or other logically addressable block-based media.
+When an image contains a track layout block, bit 2 (`AARU_FEATURE_ROCOMPAT_TRACK_LAYOUT`) of `featureCompatibleRo` is set.
+Readers that do not understand it can read every sector by address, but must not modify the image, as they would drop the layout.
 
-If a referenced LBA is marked as undumped and a `FLUX` block is present, it indicates the corresponding sector could not be decoded (e.g., damaged or unreadable), and should be considered undumped unless flags state otherwise.
+NOTE: This block is not used for optical media.
 
-If a `FLUX` block exists for a given (sub)track but no corresponding `TKLY` block is present, the entire (sub)track is considered not decoded.
+==== Addresses
+
+Every physical sector with a data field has an address in the user data deduplication table:
+
+. A sector with no data field (`NoDataField`) has no address.
+. A sector with no ID field (`NoIdField`) of subtrack 0 has the address a `NoIdFields` mapping gives it, as the sector numbered `firstSectorId` plus its position among the sectors with no ID field and a data field of its track, in physical order (the first is position 0); its cylinder and head are the physical track and head. Any other sector with no ID field has the next loose overflow address (rule 5). A `NoIdFields` mapping covers no sector with an ID field.
+. A sector of subtrack 0 whose ID sector number a mapping covers for that track and head, and whose ID cylinder and head are the physical track and head, has the address the mapping gives it.
+The mapping's flags can say that the ID cylinder or the ID head is not checked, or that the disk was double stepped, its ID cylinder then being half the physical track.
+. A sector whose address by rule 3 already belongs to an earlier sector of the same track is a twin of it: the next instance of that address in the twin sector table, in physical order.
+Twin #0 is the first sector in physical order, the one a controller finds first.
+A sector a piece table places has no twins: a second one of the same address takes rule 5.
+. Any other sector has the next loose overflow address: the overflow area of the deduplication table holds the addresses the overflow mappings give, then loose addresses in the order they were given.
+
+A sector with status `NotDumped` and no data exists on the medium but was not imaged: it takes its address, but its deduplication table entry stays not dumped.
+
+Under a `Pieces` mapping, rule 3 gives a sector the address of the first logical sector its piece holds, and the sector holds that many consecutive addresses (see <<Piece tables>>).
+The stream sectors of a `Stream` mapping take rule 5: their logical sectors are read from them (see <<Byte streams>>).
+
+==== Address Mappings
+
+A mapping gives the sectors of a range of tracks and heads fixed addresses, in the user sectors or in the overflow area:
+
+[source,c]
+cylinder = (track - firstCylinder) / step
+ordinal  = order == Interleaved     ? cylinder * heads + (head - firstHead)
+         : order == SidesSequential ? (head - firstHead) * cylinders + cylinder
+         : /* SidesSerpentine */      as SidesSequential, but odd heads count from the last cylinder down
+address  = firstLba + ordinal * sectorsPerTrack + position(idSector - firstSectorId)
+
+where `step` is 2 for a double stepped mapping and 1 for any other, `cylinders` is `(lastCylinder - firstCylinder) / step + 1` and `heads` is `lastHead - firstHead + 1`.
+`position(n)` is `n`, or entry `n` of the mapping's sector skew table: soft-interleaved formats, as Apple II DOS 3.3 and ProDOS or CP/M, number the sectors of a track in an order that is not their IDs', and their addresses follow that order.
+A mapping covers the sector IDs `firstSectorId` to `firstSectorId + sectorsPerTrack - 1`, or, with a skew table, the IDs of the table's entries that are not holes.
+
+Some systems record the same head in the IDs of both sides, or swap them.
+A mapping's flags, a 16-bit little-endian field, say which ID fields it does not check, and how it covers its sectors:
+
+[cols="1,2,5",options="header"]
+|===
+| Value | Name | Meaning
+| `0x01` | `AnyIdCylinder` | The ID cylinder of the sectors is not checked.
+| `0x02` | `AnyIdHead` | The ID head of the sectors is not checked.
+| `0x04` | `DoubleStep` | The disk was recorded on every other track, as a 40-track disk read in an 80-track drive: the mapping covers the tracks `firstCylinder`, `firstCylinder + 2`… up to `lastCylinder`, which must be on that step, and their ID cylinder is half the physical track. The tracks in between are not covered.
+| `0x08` | `Pieces` | The mapping gives addresses to logical sectors that its piece table, which `skewTable` names, places in the physical sectors of each cylinder (see <<Piece tables>>).
+| `0x10` | `Stream` | The mapping cuts logical sectors from a byte stream made of the start of one sector of each track; `skewTable` is the stream's number (see <<Byte streams>>).
+| `0x20` | `IdCylinderFromOne` | The ID cylinder of the sectors counts from 1: it is the physical track plus one, or half the physical track plus one when double stepped (Commodore drives number their tracks from 1).
+| `0x40` | `IdCylinderIsTrack` | The ID cylinder of the sectors is the logical track number, `2 × cylinder + head`, where the cylinder is the physical track, or half of it when double stepped, and the head the physical one; with `IdCylinderFromOne` it is one more (E-mu Emulator II and SP-1200 disks number their tracks so).
+| `0x80` | `NoIdFields` | The mapping covers the sectors with no ID field of its tracks, and only them, numbered in physical order (see <<Addresses>>), as the one block a track of an Arburg disk, which has no ID field. It may be combined only with `DoubleStep`. For the rule that no sector ID is spanned by two mappings, its numbers count as sector IDs.
+| `0x0100`–`0x8000` | | Not defined; a mapping with any of them set is not valid.
+|===
+In the `User` region the address is the sector address.
+In the `Overflow` region it is relative to the overflow area: the sector address is the number of user sectors plus the address.
+
+Several mappings describe zoned formats (Apple 400K and 800K, Commodore 1541), different first tracks, or tracks set aside in the overflow area (such as the extra tracks of an over-formatted disk).
+
+A set of mappings is valid only if:
+
+* it has at most 255 mappings;
+* every mapping is well formed: `firstCylinder` ≤ `lastCylinder`, `lastCylinder - firstCylinder` even if double stepped, `firstHead` ≤ `lastHead`, `sectorsPerTrack` and `sectorSize` not 0, `firstSectorId + sectorsPerTrack - 1` ≤ 65535, a known region and order, `sizeCode` ≤ 7 (8 for a `Stream` mapping), known flags, `NoIdFields` with no other flag than `DoubleStep`, `streamBytes` 0 unless `Stream`, `reserved1` 0, and addresses that fit in 64 bits;
+* no track, head and sector ID is spanned by two mappings, whatever their regions: a mapping with a skew table spans the IDs of all its entries, a `Pieces` mapping every sector ID of its tracks and heads, and a double stepped one only every other track;
+* within each region, the addresses form one run from 0, without gaps or overlaps, a byte stream counting once, as its first zone;
+* a mapping that names a skew table names one that exists, with as many positions as the mapping has sectors per track, and the ID of its last entry is at most 65535;
+* a `Pieces` mapping is `Interleaved`, has `sizeCode` and `firstSectorId` 0, not the `Stream` flag, and names a piece table that exists and fits it (see <<Piece tables>>);
+* a `Stream` mapping is `Interleaved`, has `sectorsPerTrack` 1, a stream number not 0, and `streamBytes` from 1 to `128 << sizeCode`; the zones of a stream have the same region, `firstLba`, `sectorSize`, `firstHead` and `lastHead`, cylinder ranges apart, and at least one logical sector in all.
+
+The number of user sectors is the end of the `User` run, when there is one.
+The overflow area holds at least the `Overflow` run, followed by the loose addresses.
 
 ==== Structure Definition
 
 [source,c]
-/* Undefined */
+#define TKLY_MAGIC 0x594C4B54
+typedef struct TrackLayoutHeader
+{
+    uint32_t identifier;   ///< Block identifier, must be BlockType::TrackLayoutBlock.
+    uint16_t compression;  ///< Compression of the payload (None, LZMA or Zstandard).
+    uint8_t  mappings;     ///< Number of mappings.
+    uint8_t  skewTables;   ///< Number of sector skew tables.
+    uint32_t tracks;       ///< Number of tracks.
+    uint8_t  pieceTables;  ///< Number of piece tables.
+    uint8_t  fillerTables; ///< 1 if the filler table follows the piece tables, else 0.
+    uint16_t reserved3;    ///< Reserved, must be 0.
+    uint64_t sectors;      ///< Number of sectors.
+    uint64_t cmpLength;    ///< Compressed payload length, LZMA properties included.
+    uint64_t length;       ///< Uncompressed payload length.
+    uint64_t cmpCrc64;     ///< CRC64-ECMA of the compressed payload.
+    uint64_t crc64;        ///< CRC64-ECMA of the uncompressed payload.
+} TrackLayoutHeader;
 
-==== Field Descriptions
-
-[cols="2,2,2,6",options="header"]
-|===
-|Type
-|Size
-|Name
-|Description
-
-|uint32_t
-|4 bytes
-|identifier
-|The track layout block identifier, always `TKLY`
-
-|uint64_t
-|8 bytes
-|crc64
-|The CRC64-ECMA checksum of the data following this header
-
-|uint32_t
-|4 bytes
-|head
-|Head the block corresponds to
-
-|uint16_t
-|2 bytes
-|track
-|Track the block corresponds to
-
-|uint8_t
-|1 byte
-|subtrack
-|Substep of a track the data corresponds to
-
-|uint16_t
-|2 bytes
-|sectors
-|Number of sectors in this (sub)track, and therefore, number of entries following this header
-
-|uint64_t
-|8 bytes
-|flux
-|Pointer to the flux data block that contains the flux information for this (sub)track
-
-|uint64_t
-|8 bytes
-|bitstream
-|Pointer to the bitstream data block that contains the flux information for this (sub)track
-|===
-
-==== Sector Mapping Entries
+The header is followed by the payload, compressed as a whole:
 
 [source,c]
-/* Undefined */
+TrackLayoutMapping mappings[header.mappings];
+TrackLayoutTrack   tracks[header.tracks];    // sorted by head, track and subtrack
+TrackLayoutSector  sectors[header.sectors];  // each track's sectors in physical order
+// then header.skewTables sector skew tables, numbered from 1
+// then header.pieceTables piece tables, numbered from 1
+// then the filler table, if header.fillerTables is 1
 
-==== Field Descriptions
+Every structure is packed, its fields are at naturally aligned offsets, and its size is a multiple of 8, but for the 12 bytes of a piece, whose tables are padded to keep the next one aligned.
 
-[cols="2,2,2,6",options="header"]
+`pieceTables` and `fillerTables` take the first two bytes of what was a reserved 32-bit field, so a reader that does not know them reads them as 0, and then finds bytes after the skew tables it does not expect.
+A block with no piece tables and no fillers is as it was before them.
+
+===== Mappings
+
+[source,c]
+typedef struct TrackLayoutMapping
+{
+    uint64_t firstLba;         ///< First address, relative to the region.
+    uint32_t sectorSize;       ///< Bytes of user data of each sector.
+    uint16_t firstCylinder;    ///< First physical track covered.
+    uint16_t lastCylinder;     ///< Last physical track covered.
+    uint8_t  firstHead;        ///< First head covered.
+    uint8_t  lastHead;         ///< Last head covered.
+    uint16_t sectorsPerTrack;  ///< Sector IDs per track.
+    uint16_t firstSectorId;    ///< Sector ID of the first sector.
+    uint8_t  region;           ///< 0 = User, 1 = Overflow.
+    uint8_t  order;            ///< 0 = Interleaved, 1 = SidesSequential, 2 = SidesSerpentine.
+    uint8_t  sizeCode;         ///< Expected size code (N) of the sectors.
+    uint8_t  skewTable;        ///< Skew table, from 1, 0 for none; piece table if Pieces; stream number if Stream.
+    uint16_t flags;            ///< Mapping flags (see above).
+    uint16_t streamBytes;      ///< Stream: bytes of each track's stream sector in the stream. Else 0.
+    uint16_t reserved1;        ///< Reserved, must be 0.
+} TrackLayoutMapping;          // 32 bytes
+
+`flags` was an 8-bit field followed by a reserved byte that had to be 0; it was widened to 16 bits in place, so mappings written before read the same.
+
+===== Sector skew tables
+
+[source,c]
+typedef struct TrackLayoutSkewTable
+{
+    uint16_t entries;    ///< Number of entries; 0 for a table number not used.
+    uint16_t reserved0;  ///< Reserved, must be 0.
+    uint32_t reserved1;  ///< Reserved, must be 0.
+} TrackLayoutSkewTable;  // 8 bytes, followed by uint16_t positions[entries], zero padded to a multiple of 4 entries
+
+Entry `n` is the position in its track of sector ID `firstSectorId + n` of the mappings that use the table, or `0xFFFF`, a hole, for a sector ID the format does not have: some formats leave gaps among their sector IDs, as five sectors with IDs 1 to 4 and 9.
+The entries that are not holes are the table's positions, a permutation of `0` to their number minus 1.
+
+===== Piece tables
+
+Some formats, as IBM XDF and 2M, put sectors of several sizes on a track, some of them holding data of the other head's logical track, and their systems see the disk as a sequence of logical sectors of 512 bytes, each physical sector holding several consecutive ones.
+XDF also has logical sectors that are copies of others, as its second FAT reads as the first, and logical sectors no physical sector holds.
+
+A mapping with the `Pieces` flag gives addresses to those logical sectors:
+
+* `sectorSize` is the size of a logical sector, and `sectorsPerTrack` the logical sectors of a logical track;
+* a cylinder has `sectorsPerTrack × heads` logical sectors, its positions, where `heads` is `lastHead - firstHead + 1`;
+* position `p` of cylinder `c` has address `firstLba + ordinal(c) × sectorsPerTrack × heads + p`, `ordinal(c)` being the cylinder's index in the mapping, `(c - firstCylinder) / step`;
+* the mapping has as many addresses as any other, `cylinders × heads × sectorsPerTrack`;
+* its order is `Interleaved`, its `sizeCode` and `firstSectorId` are 0, and its `skewTable` names its piece table, never 0.
+
+[source,c]
+typedef struct TrackLayoutPieceTable
+{
+    uint16_t entries;    ///< Number of pieces; 0 for a table number not used.
+    uint16_t reserved0;  ///< Reserved, must be 0.
+    uint32_t reserved1;  ///< Reserved, must be 0.
+} TrackLayoutPieceTable;  // 8 bytes, followed by TrackLayoutPiece pieces[entries], zero padded to a multiple of 2 entries
+
+[source,c]
+typedef struct TrackLayoutPiece
+{
+    uint8_t  kind;           ///< 0 = Sector, 1 = Alias.
+    uint8_t  head;           ///< Sector: physical head, relative to the mapping's firstHead. Alias: 0.
+    uint16_t sectorId;       ///< Sector: sector number (R) of the ID. Alias: 0.
+    uint8_t  sizeCode;       ///< Sector: size code (N) of the ID. Alias: 0.
+    uint8_t  skip;           ///< Sector: logical sectors of filler at the start of its data. Alias: 0.
+    uint16_t firstPosition;  ///< First position of the piece in the cylinder.
+    uint16_t count;          ///< Number of logical sectors.
+    uint16_t source;         ///< Alias: first position it reads. Sector: 0.
+} TrackLayoutPiece;          // 12 bytes
+
+A `Sector` piece says that the sector of ID `sectorId` and size code `sizeCode`, on physical head `firstHead + head` of every cylinder the mapping covers, holds positions `firstPosition` to `firstPosition + count - 1`.
+Its data, `128 << sizeCode` bytes, is `skip + count` logical sectors: the first `skip` are filler that belongs to no position, as the first half of a 2M sector whose position is an alias of the FAT, and the next `count` are the positions', in order.
+An `Alias` piece says that positions `firstPosition` to `firstPosition + count - 1` read the data of positions `source` to `source + count - 1` of the same cylinder.
+A position no piece covers has an address that no physical sector holds: it is never dumped.
+
+A piece table is valid only if:
+
+* it has at least one piece, and every piece a known kind, a `count` not 0, the fields its kind does not use 0, positions and sources up to 65535, and a `sizeCode` up to 7;
+* no position is covered by two pieces;
+* no two `Sector` pieces have the same head and sector ID;
+* every position an alias reads is covered by a `Sector` piece, not by an alias nor by nothing;
+* for every mapping that names it, every position, its own and those an alias reads, is less than `sectorsPerTrack × heads`, every head is less than `heads`, and every `Sector` piece's `(skip + count) × sectorSize` is exactly `128 << sizeCode`.
+
+A sector of subtrack 0 on physical head `h` of a track the mapping covers, whose ID cylinder and head pass the checks the mapping's flags ask for, and whose ID sector number and size code are a `Sector` piece's of head `h - firstHead`, has the address of the piece's first position.
+The other `count - 1` addresses are its too: its data is split among them, each with its status, and its record keeps only the first.
+The `skip` logical sectors of filler are kept whole, as a sector of their own with the sector's status, at a loose overflow address of the sector's track that no record lists; the filler table links them to the sector (see <<Filler table>>).
+Reading the physical sector gives back its filler and its logical sectors, as they were written.
+A sector whose record was made by writing its logical sectors by address has no filler, which reads as zeros.
+The data of the physical sector is its logical sectors joined; its status is theirs when they all have the same one, `Errored` when they differ (as when some were written by address), and `NotDumped`, with no data, when none was dumped.
+A sector of the track no piece names, or a second one of the same piece, has a loose overflow address.
+
+Reading an alias address by address reads its source, data, status and tags.
+Writing an alias address by address is refused: it has no physical sector.
+An address of a `Sector` piece written by address gives that physical sector a record, once, at its first address.
+
+===== Filler table
+
+The filler table is present when some sectors a piece table places skip logical sectors, and `fillerTables` is 1 only then.
+
+[source,c]
+typedef struct TrackLayoutFillerTable
+{
+    uint32_t entries;   ///< Number of fillers.
+    uint32_t reserved;  ///< Reserved, must be 0.
+} TrackLayoutFillerTable;  // 8 bytes, followed by TrackLayoutFiller fillers[entries]
+
+[source,c]
+typedef struct TrackLayoutFiller
+{
+    uint64_t sector;  ///< Index in the user data deduplication table of the sector's record (its first logical sector).
+    uint64_t filler;  ///< Index in the user data deduplication table of the loose overflow address holding its filler.
+} TrackLayoutFiller;  // 16 bytes
+
+Both indexes count the negative sectors, as a sector record's `ddtIndex` does.
+Every entry names a different sector, which a record of a track has, and its filler is a loose overflow address after those the mappings reserve; it belongs to that track, which reuses it when the track is written again.
+
+===== Byte streams
+
+Some formats, as 2MGUI, record one big sector on each track (its data CRC never valid, the transfer being cut short), and take the first bytes of each one, track after track, as one stream of bytes, which the system cuts into logical sectors that cross the tracks.
+
+A mapping with the `Stream` flag gives addresses to those logical sectors:
+
+* each track it covers has one stream sector, of ID `firstSectorId` and size code `sizeCode` (up to 8, 32 KiB), and `sectorsPerTrack` is 1;
+* the first `streamBytes` bytes of each stream sector are the track's part of the stream, the tracks in order of cylinder, every head of a cylinder before the next (`Interleaved`), double stepped or not;
+* `sectorSize` is the size of a logical sector;
+* `skewTable` is the stream's number, from 1.
+
+The `Stream` mappings with the same number are the zones of one stream, in order of their first cylinder, as the two zones of different `streamBytes` 2MGUI gives a disk: they have the same region, `firstLba`, `sectorSize` and heads, and their cylinder ranges do not overlap.
+The stream's addresses start at `firstLba`, logical sector `n` being bytes `n × sectorSize` to `(n + 1) × sectorSize - 1` of the stream, and there are as many as whole logical sectors in it: a last partial one has no address.
+In the run of addresses of its region, a stream counts once.
+
+The stream sectors are stored whole, at loose overflow addresses, the bytes past `streamBytes` included; the logical sectors are read from them.
+A logical sector has the bytes of the stream sectors it crosses, the first with the track's ID cylinder and head the mapping checks, in physical order; it is not dumped when one of them is missing, not dumped, or shorter than the bytes it takes from it.
+Its status is theirs when they all have the same one, and `Errored` when they differ.
+The logical sectors of a stream cannot be written by address: the stream sectors are written instead.
+The physical sector of a logical sector is the stream sector holding its first byte.
+
+===== Tracks
+
+[source,c]
+typedef struct TrackLayoutTrack
+{
+    uint64_t firstSector;   ///< Index of the track's first sector in the sector array.
+    uint32_t head;          ///< Physical head.
+    uint16_t track;         ///< Physical track (cylinder, or whole step).
+    uint8_t  subtrack;      ///< Quarter or half step, 0 normally.
+    uint8_t  reserved0;     ///< Reserved, must be 0.
+    uint16_t encoding;      ///< Encoding (see below).
+    uint16_t flags;         ///< Track flags (see below).
+    uint16_t sectorCount;   ///< Number of sectors of the track.
+    uint16_t dataRateKbps;  ///< Controller data rate in kbit/s (FM single density 125, MFM double density 250, high density 500…), 0 if unknown.
+    uint16_t rpm;           ///< Rotation speed, 0 if unknown.
+    uint16_t reserved1;     ///< Reserved, must be 0.
+    uint32_t reserved2;     ///< Reserved, must be 0.
+} TrackLayoutTrack;         // 32 bytes
+
+A track with no entry was not decoded: if a `FLUX` or bitstream entry exists for it, it is a track no decoder understood.
+An unformatted track has an entry with the `Unformatted` flag and no sectors.
+
+[cols="1,2,5",options="header"]
 |===
-|Type
-|Size
-|Name
-|Description
+|Value |Track flag |Meaning
 
-|uint16_t
-|2 bytes
-|sector
-|Sector number as present in the appropriate media sector header or equivalent
-
-|uint64_t
-|8 bytes
-|block
-|Position in the deduplication table this sector and its flags is stored
+|0x0001 |`Complete` |Every sector of the track is listed: a sector a mapping expects but the track lacks is missing, not undumped.
+|0x0002 |`Unformatted` |The track has no sectors at all.
+|0x0004 |`Mapped` |Every sector is at the address a mapping gives it: none is a twin or has a loose overflow address.
+|0x0008 |`LongTrack` |The track is longer than the nominal one.
+|0x0010 |`LogicalOrder` |The sectors are sorted by ID because their physical order is unknown (a track written from sector data only).
+|0x0020 |`HardSectored` |Sectors are located by sector holes, not by address marks.
+|0x0040 |`Inverted` |The sector data is recorded inverted on the medium (Atari 8-bit). The image stores it as the system reads it, inverted back; the checks of its fields were computed on the bytes as recorded, and a writer inverts the data again before recording it.
 |===
+
+===== Sectors
+
+[source,c]
+typedef struct TrackLayoutSector
+{
+    uint64_t ddtIndex;       ///< Index in the user data deduplication table (negative sectors counted), UINT64_MAX = no data field.
+    uint32_t bitOffset;      ///< ID field, in cells from the index of the track's bitstream, 0 if unknown.
+    uint32_t dataBitOffset;  ///< Data field, same reference, 0 if unknown.
+    uint16_t idCylinder;     ///< Cylinder of the ID field, as recorded.
+    uint16_t idSector;       ///< Sector number of the ID field, as recorded.
+    uint16_t twinIndex;      ///< 0 = the sector itself, n = twin #n of its address.
+    uint16_t flags;          ///< Sector flags (see below).
+    uint8_t  idHead;         ///< Head of the ID field, as recorded.
+    uint8_t  idSizeCode;     ///< Size code (N) of the ID field, as recorded.
+    uint8_t  idFormat;       ///< Extra ID byte of the encoding (Apple Sony GCR format byte, Amiga format byte), else 0.
+    uint8_t  reserved0;      ///< Reserved, must be 0.
+    uint16_t encoding;       ///< Encoding of the sector, 0 = the track's. Used on tracks of encoding Mixed.
+    uint16_t dataOnMedium;   ///< Bytes of the data, from its start, that are on the medium, 0 = all of them.
+} TrackLayoutSector;         // 32 bytes
+
+Fields of the ID or data fields that do not fit these (address and data marks, checksums, Amiga sector labels, Apple II volume numbers, Commodore disk IDs, weak bits) are floppy sector tags of the sector's address.
+An encoding whose ID field has no size code stores in `idSizeCode` the one its size would have, and sets `NoSizeCode`.
+A data field longer than the track runs past the index into the start of the write that formatted the track: its bytes from there on are that start read again, not the sector's.
+`dataOnMedium` gives how many of its bytes, counted from the start of the data, are the sector's own; readers comparing or checking the sector use only those.
+0 means all of them, as for every sector that fits its track.
+
+[cols="1,2,5",options="header"]
+|===
+|Value |Sector flag |Meaning
+
+|0x0001 |`DeletedMark` |Deleted data address mark.
+|0x0002 |`IdCrcError` |The CRC of the ID field is wrong.
+|0x0004 |`DataCrcError` |The CRC of the data field is wrong; the sector's status is `Errored`.
+|0x0008 |`NoDataField` |An ID field with no data field after it.
+|0x0010 |`NoIdField` |A data field with no ID field before it.
+|0x0020 |`Weak` |The contents change between reads.
+|0x0040 |`IdMismatch` |The cylinder or head of the ID differ from the physical track.
+|0x0080 |`NoSizeCode` |The encoding's ID has no size code: `idSizeCode` is derived.
+|0x0100 |`DataWrapsIndex` |The data field runs through the index: `dataBitOffset` can be lower than `bitOffset`.
+|===
+
+===== Encodings
+
+The same encoding values are used by the track layout and by bitstreams.
+Values are never renumbered; new ones are appended.
+
+[cols="1,2,5",options="header"]
+|===
+|Value |Encoding |Description
+
+|0 |`Unknown` |Not identified, or a track written from sector data only.
+|1 |`Fm` |FM: IBM 3740 and every other FM format.
+|2 |`Mfm` |MFM with A1 sync marks: IBM System 34 and every other such format.
+|3 |`AmigaMfm` |MFM cells with the Amiga odd and even sector layout.
+|4 |`M2fmIntel` |Intel MDS M²FM.
+|5 |`M2fmDec` |DEC RX02: FM headers and M²FM data.
+|6 |`AppleGcr53` |Apple II 5-and-3 GCR (13 sectors).
+|7 |`AppleGcr62` |Apple II 6-and-2 GCR (16 sectors).
+|8 |`SonyGcr` |Apple Sony GCR (Lisa and Macintosh).
+|9 |`CommodoreGcr` |Commodore GCR.
+|10 |`VictorGcr` |Victor 9000 GCR.
+|11 |`BrotherGcr` |Brother word processor GCR.
+|12 |`EmuFm` |E-mu FM.
+|13 |`ArburgSys` |Arburg system tracks.
+|14 |`ArburgData` |Arburg data tracks.
+|15 |`Mixed` |Several encodings in one track: each sector has its own.
+|16 |`Aed6200P` |AED 6200P MFM: an ID field after a C6 mark with missing clocks, data marks C0 to C3.
+|17 |`M2fmHp` |Hewlett-Packard 9885 and 9895 M²FM.
+|18 |`AtariFm` |Atari 8-bit single density FM, its sector data stored inverted.
+|19 |`AtariMfm` |Atari 8-bit double and enhanced density MFM, its sector data stored inverted.
+|===
+
+==== Bitstreams and Flux
+
+The track layout, bitstreams and flux captures are all keyed by head, track and subtrack, so none refers to another.
+The bit offsets of a sector refer to the bitstream of its track, from its first index pulse.
+A bitstream that is rebuilt invalidates them: the writer rewrites the track's layout, or sets them to 0.
