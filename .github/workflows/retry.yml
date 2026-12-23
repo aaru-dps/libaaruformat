@@ -1,0 +1,46 @@
+name: Retry
+
+# GitHub cancels a job when it finds no free runner for it, which leaves a tag
+# without release, or marks CI as failed.
+# When that is the only thing that went wrong, run those jobs, and the ones that need them, again.
+# Real failures and manual cancellations are left alone.
+#
+# This only works from the default branch. GitHub allows 50 re-runs, up to 30 days after the first run.
+
+on:
+  workflow_run:
+    workflows: [ Release, CI ]
+    types: [ completed ]
+
+permissions:
+  actions: write
+  checks: read
+
+jobs:
+  retry:
+    name: Retry if no runner was available
+    if: contains(fromJSON('["failure", "cancelled"]'), github.event.workflow_run.conclusion)
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+      ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+    steps:
+      - name: Retry
+        run: |
+          api=repos/$GITHUB_REPOSITORY
+          jobs=$(gh api --paginate "$api/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | .id')
+          if [ -z "$jobs" ]; then
+            echo "No unfinished jobs, not retrying."
+            exit 0
+          fi
+          for job in $jobs; do
+            messages=$(gh api "$api/check-runs/$job/annotations" --jq '.[].message')
+            if ! grep -q 'job was not acquired by Runner' <<< "$messages"; then
+              echo "Job $job did not fail for lack of a runner, not retrying."
+              exit 0
+            fi
+          done
+          echo "::notice::No runner was available, retrying run $RUN_ID after attempt $ATTEMPT"
+          gh run rerun "$RUN_ID" --failed --repo "$GITHUB_REPOSITORY"
